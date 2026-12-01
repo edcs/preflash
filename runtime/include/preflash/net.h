@@ -21,8 +21,9 @@ void wifi_force_join_failure(bool on);
 // chooses to.
 void wifi_set_in_range(bool in_range);
 
-// Online is the default. Offline, HTTP fails to connect and time never syncs, as with
-// no route out, while the Wi-Fi link itself stays as the firmware left it.
+// Online is the default. Offline, public addresses are unreachable and time never syncs,
+// as with no route out, while HTTP and sockets still reach the LAN and localhost. The
+// Wi-Fi link itself stays as the firmware left it.
 void net_set_online(bool online);
 bool net_online();
 
