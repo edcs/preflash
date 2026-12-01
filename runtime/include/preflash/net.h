@@ -56,6 +56,9 @@ void net_set_address_for_test(bool has);
 // since a local test server can't be a public one.
 void http_set_peer_for_test(struct esp_http_client* client, const char* address);
 
+// Test seam: records an IPv4 address as the peer of a firmware socket, for the same reason.
+void sockets_set_peer_for_test(int fd, const char* address);
+
 }  // namespace preflash
 
 namespace preflash::wifi {
