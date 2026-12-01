@@ -57,7 +57,7 @@ Every capture here comes from [`examples/demo`](examples/demo), an ordinary ESP-
 | Input | Mouse as touch, scripted taps |
 | Firmware | FreeRTOS tasks, queues and notifications on host threads, `esp_timer`, the task watchdog, restart |
 | Storage | NVS, saved per checkout. Flash partitions registered at run time are kept in the board's state folder |
-| Network | Simulated Wi-Fi, SNTP, and real HTTP and HTTPS through `esp_http_client` |
+| Network | Simulated Wi-Fi, SNTP, real HTTP and HTTPS through `esp_http_client`, and lwIP sockets on the computer's network, cut when Wi-Fi drops |
 | Audio | The speaker path through `esp_codec_dev`, played on your computer |
 | Chips | PCF85063 RTC, QMI8658 motion sensor, AXP2101 power chip, TCA9554 expander and AXS15231B touch at register level. ES8311, ES7210 and GT911 answer on the bus without a behaviour model |
 | [Terminal app](#terminal-app) | The firmware's serial console under a status bar, shortcut buttons per project, a board picker, rebuilds that keep the old app on failure, debug views and a hardware panel |
@@ -530,6 +530,8 @@ backlight:
 audio_codec: es8311
 ```
 
+`psram_mb` gives the board external RAM in whole MiB, and `esp_psram_get_size` reports it. The stock boards have 8. A board with no `psram_mb` has none.
+
 A few keys cover wiring that differs between boards. The stock `ESP32-S3-Touch-LCD-3.49-V2` uses all but the last:
 
 | Key | What it does |
@@ -565,6 +567,8 @@ A clean run doesn't prove the hardware will work. Preflash can't show you:
 OTA isn't simulated either. The running slot is always valid, and starting a download fails with a message saying so, so update code stays untested.
 
 With `CONFIG_ESP_TASK_WDT_INIT` set, the task watchdog watches subscribed tasks and a panic counts as a crash, where a device would restart. It doesn't watch idle tasks, so an idle task starved of CPU won't trip it. A task can delete itself with `vTaskDelete`, but deleting another task stops the process.
+
+Firmware sockets are the computer's own, reached by including `lwip/sockets.h` and `lwip/netdb.h`. Code that includes `<sys/socket.h>` directly isn't gated: it reaches the network whatever the Wi-Fi setting says. The lwIP header renames `socket`, `connect`, `close`, `send`, `recv`, `shutdown`, `setsockopt` and `getsockopt` with function-like macros, so in a file that includes it, a member call with arguments such as `vfs->close(fd)` is renamed too. When Wi-Fi drops, only `send` and `recv` on a cut socket fail with `ECONNABORTED`. `read`, `write`, `sendto` and `recvfrom` on it pass through to the computer.
 
 If your firmware stops on a call Preflash doesn't implement, that call needs a stand-in.
 
