@@ -3,6 +3,7 @@
 // losing either cuts the connections that can no longer stand, so firmware sees what it
 // would on the device.
 
+#include <arpa/inet.h>
 #include "lwip/sockets.h"
 
 // The header's names for firmware; this file calls the host's.
@@ -271,9 +272,14 @@ int preflash_lwip_shutdown(int fd, int how) { return shutdown(fd, how); }
 int preflash_lwip_getaddrinfo(const char* node, const char* service, const struct addrinfo* hints,
                               struct addrinfo** result) {
   if (result) *result = nullptr;
-  if (!preflash::net_has_address()) return EAI_FAIL;
+  // A numeric host needs no lookup, so it resolves whatever the link does, as in lwIP.
+  // Connecting to it is what fails when the network is out of reach.
+  unsigned char scratch[sizeof(in6_addr)];
+  const bool numeric = node && (inet_pton(AF_INET, node, scratch) == 1 ||
+                                inet_pton(AF_INET6, node, scratch) == 1);
+  if (!numeric && !preflash::net_has_address()) return EAI_FAIL;
   const int status = getaddrinfo(node, service, hints, result);
-  if (status != 0 || preflash::net_online()) return status;
+  if (numeric || status != 0 || preflash::net_online()) return status;
   // Offline, only what's on the local network is any use. Each entry is freed on its own,
   // which freeaddrinfo does for any run of them.
   addrinfo** link = result;

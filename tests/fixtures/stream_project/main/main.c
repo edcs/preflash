@@ -23,7 +23,6 @@
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "lvgl.h"
-#include "lwip/inet.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
 
@@ -219,47 +218,31 @@ static char s_host[64];
 static char s_port[8];
 
 // One connect, as the reach command and the stream both start. Returns the socket or -1,
-// with the call that failed in *failed and the name of why in *why. An address written as
-// numbers needs no lookup, as in real firmware, so only a name goes to getaddrinfo.
+// with the call that failed in *failed and the name of why in *why.
 static int open_socket(const char* host, const char* port, const char** failed, const char** why) {
-  struct sockaddr_storage storage;
-  struct sockaddr* addr = (struct sockaddr*)&storage;
-  socklen_t addr_len = 0;
-  int family = AF_INET;
+  const struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
   struct addrinfo* list = NULL;
-  memset(&storage, 0, sizeof storage);
-  struct sockaddr_in* v4 = (struct sockaddr_in*)&storage;
-  if (inet_pton(AF_INET, host, &v4->sin_addr) == 1) {
-    v4->sin_family = AF_INET;
-    v4->sin_port = htons((uint16_t)atoi(port));
-    addr_len = sizeof *v4;
-  } else {
-    const struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
-    const int status = getaddrinfo(host, port, &hints, &list);
-    if (status != 0 || list == NULL) {
-      *failed = "getaddrinfo";
-      *why = status == EAI_FAIL ? "EAI_FAIL" : "EAI_other";
-      return -1;
-    }
-    family = list->ai_family;
-    addr = list->ai_addr;
-    addr_len = list->ai_addrlen;
+  const int status = getaddrinfo(host, port, &hints, &list);
+  if (status != 0 || list == NULL) {
+    *failed = "getaddrinfo";
+    *why = status == EAI_FAIL ? "EAI_FAIL" : "EAI_other";
+    return -1;
   }
-  const int fd = socket(family, SOCK_STREAM, 0);
+  const int fd = socket(list->ai_family, list->ai_socktype, 0);
   if (fd < 0) {
     *failed = "socket";
     *why = errno_name(errno);
-    if (list) freeaddrinfo(list);
+    freeaddrinfo(list);
     return -1;
   }
-  if (connect(fd, addr, addr_len) != 0) {
+  if (connect(fd, list->ai_addr, list->ai_addrlen) != 0) {
     *failed = "connect";
     *why = errno_name(errno);
     close(fd);
-    if (list) freeaddrinfo(list);
+    freeaddrinfo(list);
     return -1;
   }
-  if (list) freeaddrinfo(list);
+  freeaddrinfo(list);
   return fd;
 }
 

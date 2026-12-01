@@ -251,11 +251,19 @@ TEST_F(Sockets, NoAddressRefusesConnectWithHostUnreachable) {
   close(fd);
 }
 
-TEST_F(Sockets, NoAddressFailsGetaddrinfo) {
+TEST_F(Sockets, NoAddressFailsGetaddrinfoForAName) {
   preflash::net_set_address_for_test(false);
   addrinfo* found = nullptr;
-  EXPECT_EQ(getaddrinfo("127.0.0.1", "80", nullptr, &found), EAI_FAIL);
+  EXPECT_EQ(getaddrinfo("localhost", "80", nullptr, &found), EAI_FAIL);
   EXPECT_EQ(found, nullptr);
+}
+
+TEST_F(Sockets, NoAddressStillResolvesANumericHost) {
+  preflash::net_set_address_for_test(false);
+  addrinfo* found = nullptr;
+  ASSERT_EQ(getaddrinfo("127.0.0.1", "80", nullptr, &found), 0);
+  ASSERT_NE(found, nullptr);
+  freeaddrinfo(found);
 }
 
 TEST_F(Sockets, OfflineRefusesAPublicAddressButNotALocalOne) {
@@ -276,12 +284,19 @@ TEST_F(Sockets, OfflineRefusesAPublicAddressButNotALocalOne) {
   EXPECT_TRUE(trace.saw("connect|127.0.0.1:" + server.port_text())) << trace.rows();
   close(local);
 
-  // Offline, a public name's addresses are dropped, so it fails to resolve.
+  // A public literal still resolves offline, as in lwIP. The connect is what fails.
   addrinfo hints{};
   hints.ai_socktype = SOCK_STREAM;
   addrinfo* found = nullptr;
-  EXPECT_EQ(getaddrinfo("203.0.113.1", "80", &hints, &found), EAI_FAIL);
-  EXPECT_EQ(found, nullptr);
+  ASSERT_EQ(getaddrinfo("203.0.113.1", "80", &hints, &found), 0);
+  ASSERT_NE(found, nullptr);
+  const int again = socket(found->ai_family, found->ai_socktype, 0);
+  ASSERT_GE(again, 0);
+  errno = 0;
+  EXPECT_EQ(connect(again, found->ai_addr, found->ai_addrlen), -1);
+  EXPECT_EQ(errno, ENETUNREACH);
+  close(again);
+  freeaddrinfo(found);
 }
 
 TEST_F(Sockets, AConnectTooShortForItsFamilyIsRefused) {
