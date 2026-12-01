@@ -124,6 +124,22 @@ printf 'hello bytes' > "$work/project/assets/hello.txt"
 after="$(listing)"
 [ "$before" = "$after" ] || fail "the project folder changed" "$(diff <(echo "$before") <(echo "$after") || true)"
 
+# A project can carry its own cJSON in main. ESP-IDF links the json component as a plain
+# archive, so the project's copy wins rather than clashing with it.
+fresh_copy
+cat > "$work/project/main/vendored_cjson.c" <<'C'
+#include <stdio.h>
+
+const char *cJSON_Version(void) { return "vendored"; }
+
+__attribute__((constructor)) static void report_cjson(void) { printf("cJSON=%s\n", cJSON_Version()); }
+C
+sed_in_place 's/SRCS "main.cpp"/SRCS "main.cpp" "vendored_cjson.c"/' "$work/project/main/CMakeLists.txt"
+log="$(configure)" || fail "configure with a vendored cJSON" "$log"
+log="$(cmake --build "$work/build" 2>&1)" || fail "build with a vendored cJSON" "$log"
+run_fixture
+expect_output "cJSON=vendored"
+
 # ESP-IDF's project.cmake finds project components in components/ by itself.
 fresh_copy
 sed_in_place '/EXTRA_COMPONENT_DIRS/d' "$work/project/CMakeLists.txt"

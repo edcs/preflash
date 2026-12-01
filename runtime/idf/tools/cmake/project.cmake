@@ -359,6 +359,9 @@ function(preflash_add_json)
   set(COMPONENT_NAME json)
   set(COMPONENT_DIR "${preflash_cjson_SOURCE_DIR}")
   idf_component_register(SRCS cJSON.c cJSON_Utils.c INCLUDE_DIRS .)
+  # ESP-IDF links it as a plain archive, so a project that carries its own cJSON under
+  # another component's name keeps its copy instead of meeting duplicate symbols.
+  set_property(GLOBAL APPEND PROPERTY PREFLASH_PLAIN_ARCHIVE_LIBS "${COMPONENT_LIB}")
 endfunction()
 
 function(preflash_add_components config_dir)
@@ -400,6 +403,7 @@ endfunction()
 function(preflash_link_app config_dir)
   get_property(includes GLOBAL PROPERTY PREFLASH_PROJECT_INCLUDES)
   get_property(libs GLOBAL PROPERTY PREFLASH_COMPONENT_LIBS)
+  get_property(plain_libs GLOBAL PROPERTY PREFLASH_PLAIN_ARCHIVE_LIBS)
   list(APPEND includes "${PREFLASH_RUNTIME_DIR}/include" "${config_dir}")
 
   set(definitions ESP_PLATFORM)
@@ -447,6 +451,9 @@ function(preflash_link_app config_dir)
       # Whole-archive, so that app_main and constructors survive. Linking the target
       # as well carries over whatever it links to itself.
       target_link_libraries(preflash_app PRIVATE ${lib})
+      if(lib IN_LIST plain_libs)
+        continue()
+      endif()
       if(APPLE)
         target_link_options(preflash_app PRIVATE "LINKER:-force_load,$<TARGET_FILE:${lib}>")
       else()
