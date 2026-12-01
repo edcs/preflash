@@ -12,6 +12,8 @@ sanitizer = sys.argv[3] if len(sys.argv) > 3 else ""
 # SDL driver. The host has no FreeRTOS for LVGL to lock with, but firmware that picked it
 # relies on lv_lock and on lv_timer_handler taking that lock, so pthreads do the same job.
 # Their stacks are the host's size, not the chip's.
+# LVGL 9.3 maps CONFIG_LV_OS_* to CONFIG_LV_USE_OS itself, but 9.2 reads CONFIG_LV_USE_OS
+# directly, so this writes it too. The text matches 9.3's own define, so C allows both.
 skip = re.compile(
     r"CONFIG_LV_(OS_|USE_FREERTOS|USE_OS|USE_SDL|SDL_|USE_DRAW_SDL|DRAW_THREAD_STACK_SIZE)"
 )
@@ -35,9 +37,11 @@ for line in open(src):
     lines.append(f"#define {m[1]} {'1' if m[2] == 'y' else m[2]}")
 if threads:
     lines.append("#define CONFIG_LV_OS_PTHREAD 1")
+    lines.append("#define CONFIG_LV_USE_OS LV_OS_PTHREAD")
     lines.append(f"#define CONFIG_LV_DRAW_THREAD_STACK_SIZE {HOST_DRAW_STACK}")
 else:
     lines.append("#define CONFIG_LV_OS_NONE 1")
+    lines.append("#define CONFIG_LV_USE_OS LV_OS_NONE")
 if sanitizer:
     lines += [f"#define CONFIG_LV_USE_CLIB_{part} 1" for part in ("MALLOC", "STRING", "SPRINTF")]
 text = "\n".join(lines) + "\n"

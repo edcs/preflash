@@ -10,6 +10,7 @@ bash:
 
 test: bash
 	go test ./...
+	python3 -m unittest tests/tools/gen_lv_config_test.py
 	@if command -v node >/dev/null; then node --test tests/web/audio-worklet.test.mjs; else echo "node not found: skipping the sound buffer's tests"; fi
 	cmake -S tests/runtime -B build/tests
 	cmake --build build/tests --parallel $(JOBS)
