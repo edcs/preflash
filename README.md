@@ -434,13 +434,14 @@ NVS rows show keys and sizes and leave the values out, because a value can be a 
 | `rotation` | `0`, `90`, `180`, `270` on every board: the window turns, and a QMI8658 reports gravity | Now |
 | `usb` | `plugged`, `unplugged`, on a board with PWR or an AXP2101, and firmware reads it through the AXP2101 | Now |
 | `battery` | `none`, `100`, `50`, `15`, `0`, likewise | Now |
+| `wifi` | `mac`, the computer's connection, or `off`: the link drops with `WIFI_REASON_NO_AP_FOUND`, and each join fails that way after 3 seconds | Now |
 | `internet` | `real`, `offline` | Now |
 | `i2c` | `healthy`, `all`, or a chip on the board | Now |
 | `wifi_join` | `succeeds`, `fails` | Now |
 | `rtc` | `healthy`, `flat`, which sets the PCF85063's OS bit and loses the time | Next boot |
 | `motion` | `healthy`, `gone` | Next boot |
 
-The list also has a `wifi` row, which says that the simulated Wi-Fi uses your computer's connection, and has no other choice. A board shows only the rows its chips can act on. The 3.49 V2 has `usb` and `battery` because its PWR runs from a battery, but with no ADC or VBUS pin modelled, they only decide whether its power stays on: its firmware can't read them. Preflash refuses to leave the board with no USB and no battery, so set `battery` before you unplug USB.
+With `wifi` back on, nothing happens until the firmware joins again. A board shows only the rows its chips can act on. The 3.49 V2 has `usb` and `battery` because its PWR runs from a battery, but with no ADC or VBUS pin modelled, they only decide whether its power stays on: its firmware can't read them. Preflash refuses to leave the board with no USB and no battery, so set `battery` before you unplug USB.
 
 Everything you set stays in `faults.json` in the state folder, across restarts, rebuilds and new runs, until you set it back. A boot with anything forced prints what it forced. A flat cell comes back on every boot, including after `esp_restart`, which a real cell wouldn't do.
 

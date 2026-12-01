@@ -90,6 +90,30 @@ class EventLog {
   std::vector<Seen> seen_;
 };
 
+// A clock the test moves by hand. Sleeping on it returns at once, so the radio keeps
+// checking and does its timed work as soon as the test moves the time past it.
+class SteppedClock {
+ public:
+  using time_point = std::chrono::steady_clock::time_point;
+
+  void advance(std::chrono::milliseconds d) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    now_ += d;
+  }
+
+  preflash::wifi::Clock clock() {
+    return {[this] {
+              std::lock_guard<std::mutex> lock(mutex_);
+              return now_;
+            },
+            [](time_point) { std::this_thread::sleep_for(1ms); }};
+  }
+
+ private:
+  std::mutex mutex_;
+  time_point now_ = time_point(std::chrono::hours(1));
+};
+
 class Wifi : public testing::Test {
  protected:
   void SetUp() override {
@@ -111,6 +135,16 @@ class Wifi : public testing::Test {
     esp_netif_destroy(netif_);
     esp_event_loop_delete_default();
     preflash::wifi_force_join_failure(false);
+    preflash::wifi_set_in_range(true);
+    preflash::set_link_listener(nullptr);
+    preflash::wifi::set_clock_for_test({});
+  }
+
+  bool has(esp_event_base_t base, int32_t id) {
+    for (const Seen& s : log_.snapshot()) {
+      if (s.base == base && s.id == id) return true;
+    }
+    return false;
   }
 
   bool wait_for_count(esp_event_base_t base, int32_t id, size_t count) {
@@ -136,6 +170,7 @@ class Wifi : public testing::Test {
 
   EventLog log_;
   esp_netif_t* netif_ = nullptr;
+  SteppedClock clock_;
 };
 
 }  // namespace
@@ -303,6 +338,123 @@ TEST_F(Wifi, ConnectRefusedWhileScanning) {
   EXPECT_EQ(esp_wifi_connect(), ESP_ERR_WIFI_STATE);
   ASSERT_EQ(esp_wifi_scan_stop(), ESP_OK);
   EXPECT_EQ(esp_wifi_connect(), ESP_OK);
+}
+
+TEST_F(Wifi, OutOfRangeDropsTheLinkWithNoApFound) {
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_GOT_IP));
+  EXPECT_TRUE(preflash::net_has_address());
+  preflash::wifi_set_in_range(false);
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+  EXPECT_EQ(gone.reason, 201);
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_LOST_IP));
+  EXPECT_FALSE(preflash::net_has_address());
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+}
+
+TEST_F(Wifi, OutOfRangeDropsAJoinUnderWay) {
+  preflash::wifi::set_clock_for_test(clock_.clock());
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  preflash::wifi_set_in_range(false);  // before the join's 150 ms are up
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  clock_.advance(1s);
+  std::this_thread::sleep_for(100ms);
+  EXPECT_FALSE(has(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED)) << "the lapsed join still connected";
+  EXPECT_FALSE(has(IP_EVENT, IP_EVENT_STA_GOT_IP));
+}
+
+TEST_F(Wifi, JoinsFailSlowlyWhileOutOfRange) {
+  preflash::wifi::set_clock_for_test(clock_.clock());
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  preflash::wifi_set_in_range(false);
+  join("Preflash Fake Home");
+  clock_.advance(2500ms);
+  std::this_thread::sleep_for(100ms);  // time for the radio to act, were it due
+  EXPECT_STREQ(preflash::wifi_state(), "connecting");
+  EXPECT_FALSE(has(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED)) << "gave up before 2.5 s";
+  clock_.advance(500ms);
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  EXPECT_FALSE(has(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED));
+}
+
+TEST_F(Wifi, AJoinThatBeganOutOfRangeStillFails) {
+  preflash::wifi::set_clock_for_test(clock_.clock());
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  preflash::wifi_set_in_range(false);
+  join("Preflash Fake Home");
+  preflash::wifi_set_in_range(true);
+  clock_.advance(3s);
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+}
+
+TEST_F(Wifi, ScansFindNothingWhileOutOfRange) {
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  preflash::wifi_set_in_range(false);
+  ASSERT_EQ(esp_wifi_scan_start(nullptr, false), ESP_OK);
+  Seen done{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, &done));
+  EXPECT_EQ(done.number, 0u);
+}
+
+TEST_F(Wifi, BackInRangeLetsTheFirmwareRejoin) {
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_GOT_IP));
+  preflash::wifi_set_in_range(false);
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_LOST_IP));
+  const size_t before = log_.snapshot().size();
+  preflash::wifi_set_in_range(true);
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(log_.snapshot().size(), before) << "coming back in range posted an event";
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  ASSERT_EQ(esp_wifi_connect(), ESP_OK);
+  EXPECT_TRUE(wait_for_count(IP_EVENT, IP_EVENT_STA_GOT_IP, 2));
+  EXPECT_TRUE(preflash::net_has_address());
+}
+
+TEST_F(Wifi, LinkListenerHearsDownAndUp) {
+  std::mutex mutex;
+  std::vector<std::string> heard;
+  // Reading the radio and the interface from inside shows the listener holds neither lock.
+  preflash::set_link_listener([&](bool up) {
+    const std::string row = std::string(up ? "up " : "down ") + preflash::wifi_state() +
+                            (preflash::net_has_address() ? " with address" : " no address");
+    std::lock_guard<std::mutex> lock(mutex);
+    heard.push_back(row);
+  });
+  const auto heard_now = [&] {
+    std::lock_guard<std::mutex> lock(mutex);
+    return heard;
+  };
+  const auto wait_heard = [&](size_t n) {
+    for (int tries = 0; tries < 300 && heard_now().size() < n; ++tries) std::this_thread::sleep_for(10ms);
+    return heard_now();
+  };
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_GOT_IP));
+  EXPECT_EQ(wait_heard(1), (std::vector<std::string>{"up connected with address"}));
+  ASSERT_EQ(esp_wifi_disconnect(), ESP_OK);
+  EXPECT_EQ(wait_heard(2),
+            (std::vector<std::string>{"up connected with address", "down disconnected no address"}));
+  ASSERT_EQ(esp_wifi_connect(), ESP_OK);
+  ASSERT_TRUE(wait_for_count(IP_EVENT, IP_EVENT_STA_GOT_IP, 2));
+  preflash::wifi_set_in_range(false);
+  EXPECT_EQ(wait_heard(4), (std::vector<std::string>{"up connected with address", "down disconnected no address",
+                                                     "up connected with address",
+                                                     "down disconnected no address"}));
 }
 
 TEST(Events, HandlersRunInPostOrderAndUnregister) {

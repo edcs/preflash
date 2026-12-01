@@ -233,7 +233,7 @@ func hardwareItems() []client.HardwareItem {
 	return []client.HardwareItem{
 		{Name: "rotation", Title: "Rotation", Applies: "now", Value: "0", Next: "0", Options: option("0", "0°", "90", "90°", "180", "180°", "270", "270°")},
 		{Name: "usb", Title: "USB power", Applies: "now", Value: "plugged", Next: "plugged", Options: option("plugged", "plugged in", "unplugged", "unplugged")},
-		{Name: "wifi", Title: "Wi-Fi", Group: "Network", Applies: "now", Value: "mac", Next: "mac", Options: option("mac", "the computer's connection")},
+		{Name: "wifi", Title: "Wi-Fi", Group: "Network", Applies: "now", Value: "mac", Next: "mac", Options: option("mac", "the computer's connection", "off", "off: no network in range")},
 		{Name: "internet", Title: "Internet", Group: "Network", Applies: "now", Value: "real", Next: "real", Options: option("real", "real", "offline", "offline")},
 		{Name: "rtc", Title: "RTC", Group: "Break something", Applies: "boot", Value: "healthy", Next: "flat", Options: option("healthy", "healthy", "flat", "flat backup cell")},
 		{Name: "wifi_join", Title: "Wi-Fi join", Group: "Break something", Applies: "now", Value: "succeeds", Next: "succeeds", Options: option("succeeds", "succeeds", "fails", "fails")},
@@ -273,8 +273,8 @@ func TestThePanelSaysWhenAChangeTookEffect(t *testing.T) {
 	feed(m, app.Hardware{Items: items})
 	wantScreen(t, m, "Applied now.")
 	refuseScreen(t, m, "Applied on the next boot")
-	for range 4 {
-		press(m, "down") // past Wi-Fi, which has nothing to choose
+	for range 5 {
+		press(m, "down")
 	}
 	wantScreen(t, m, "Applied now.")
 	press(m, "up")
@@ -295,7 +295,11 @@ func TestArrowsChooseAndChange(t *testing.T) {
 
 func TestChoosingSkipsWhatHasNoChoice(t *testing.T) {
 	f := newFake()
-	m := panelOpen(t, f)
+	m := running(t, f)
+	press(m, "ctrl+h")
+	items := hardwareItems()
+	items[2].Options = items[2].Options[:1] // Wi-Fi, with only the computer's connection
+	feed(m, app.Hardware{Items: items})
 	press(m, "down")
 	press(m, "down")
 	press(m, "right")
@@ -316,7 +320,7 @@ func TestChangingWraps(t *testing.T) {
 func TestChangingStartsFromWhatTheNextBootGets(t *testing.T) {
 	f := newFake()
 	m := panelOpen(t, f)
-	for range 3 {
+	for range 4 {
 		press(m, "down")
 	}
 	press(m, "right")

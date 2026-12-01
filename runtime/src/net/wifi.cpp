@@ -27,6 +27,9 @@ ESP_EVENT_DEFINE_BASE(IP_EVENT);
 void preflash_net_post_got_ip();
 // Drops the address and posts the loss. False if no address was held.
 bool preflash_net_post_lost_ip();
+// Tells the link listener of each change to the address since it last heard. Called with
+// neither the radio's lock nor the interface's held.
+void preflash_net_deliver_link_changes();
 
 namespace {
 
@@ -36,11 +39,35 @@ using std::chrono::milliseconds;
 // Long enough for a caller to see "connecting" before it ends, short enough to keep
 // a run lively.
 constexpr milliseconds kJoinDelay{150};
+// How long a join searches for a network that isn't there before giving up.
+constexpr milliseconds kNoApDelay{3000};
 constexpr milliseconds kIpDelay{100};
 constexpr milliseconds kScanDelay{300};
 
 std::atomic<bool> g_force_failure{false};
 std::atomic<bool> g_online{true};
+
+// Taken while a listener is set or called, so calls come one at a time and in order.
+std::mutex g_listener_mutex;
+std::function<void(bool)>& g_link_listener = *new std::function<void(bool)>;
+std::function<void(bool)>& g_online_listener = *new std::function<void(bool)>;
+
+std::mutex g_clock_mutex;
+preflash::wifi::Clock& g_clock = *new preflash::wifi::Clock;
+
+Clock::time_point clock_now() {
+  std::function<Clock::time_point()> now;
+  {
+    std::lock_guard<std::mutex> lock(g_clock_mutex);
+    now = g_clock.now;
+  }
+  return now ? now() : Clock::now();
+}
+
+std::function<void(Clock::time_point)> clock_sleep() {
+  std::lock_guard<std::mutex> lock(g_clock_mutex);
+  return g_clock.sleep_until;
+}
 
 struct FakeNetwork {
   const char* ssid;
@@ -95,7 +122,7 @@ class Scheduler {
   void after(milliseconds delay, std::function<void()> work) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      timers_.emplace(Clock::now() + delay, std::move(work));
+      timers_.emplace(clock_now() + delay, std::move(work));
     }
     wake_.notify_all();
   }
@@ -109,8 +136,15 @@ class Scheduler {
         continue;
       }
       const auto due = timers_.begin()->first;
-      if (Clock::now() < due) {
-        wake_.wait_until(lock, due);
+      if (clock_now() < due) {
+        if (auto sleep = clock_sleep()) {
+          // A test's clock: it returns soon, and the loop looks again for new work.
+          lock.unlock();
+          sleep(due);
+          lock.lock();
+        } else {
+          wake_.wait_until(lock, due);
+        }
         continue;
       }
       auto work = std::move(timers_.begin()->second);
@@ -142,6 +176,8 @@ struct Radio {
   std::vector<wifi_ap_record_t> results;
   bool have_results = false;
   bool join_fails = false;  // the failure toggle as it stood when the join began
+  bool in_range = true;            // false while the hardware panel has the Wi-Fi off
+  bool join_out_of_range = false;  // in_range as it stood when the join began
   uint64_t epoch = 0;     // bumped when pending join work should lapse
   uint64_t scan_gen = 0;  // bumped when a pending scan result should lapse
   uint8_t scan_id = 0;
@@ -216,17 +252,24 @@ void finish_join(uint64_t epoch) {
   Radio& r = radio();
   wifi_ap_record_t ap;
   bool fails;
+  bool not_found;
   {
     std::lock_guard<std::mutex> lock(r.mutex);
     if (r.epoch != epoch || r.link != Link::Joining) return;
     ap = ap_for(ssid_text(r.config.sta.ssid));
+    not_found = r.join_out_of_range;
     fails = r.join_fails;
-    if (fails) {
+    if (not_found || fails) {
       r.link = Link::Down;
     } else {
       r.link = Link::Up;
       r.ap = ap;
     }
+  }
+  if (not_found) {
+    trace_wifi("join failed", ssid_text(ap.ssid) + " (no network in range)", true);
+    post_disconnected(ap, WIFI_REASON_NO_AP_FOUND);
+    return;
   }
   if (fails) {
     trace_wifi("join failed", ssid_text(ap.ssid) + " (injected)", true);
@@ -243,12 +286,16 @@ void finish_join(uint64_t epoch) {
   connected.aid = 1;
   post(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &connected, sizeof connected);
   r.scheduler.after(kIpDelay, [epoch] {
-    Radio& radio_ = radio();
-    // The address is committed and announced under the lock that checks the link, so a
-    // disconnect can't slip in between and leave a stale address or a late GOT_IP.
-    std::lock_guard<std::mutex> lock(radio_.mutex);
-    if (radio_.epoch != epoch || radio_.link != Link::Up) return;
-    preflash_net_post_got_ip();
+    {
+      Radio& radio_ = radio();
+      // The address is committed and announced under the lock that checks the link, so a
+      // disconnect can't slip in between and leave a stale address or a late GOT_IP.
+      std::lock_guard<std::mutex> lock(radio_.mutex);
+      if (radio_.epoch != epoch || radio_.link != Link::Up) return;
+      preflash_net_post_got_ip();
+    }
+    // Only once the radio's lock is let go, so the listener may read the radio.
+    preflash_net_deliver_link_changes();
   });
 }
 
@@ -264,6 +311,8 @@ void finish_scan(uint64_t gen, std::string only_ssid) {
       if (!only_ssid.empty() && only_ssid != kNetworks[i].ssid) continue;
       r.results.push_back(record_for(kNetworks[i], i));
     }
+    // With nothing in range a scan finds nothing, as the device's would.
+    if (!r.in_range) r.results.clear();
     r.have_results = true;
     done.status = 0;
     done.number = static_cast<uint8_t>(r.results.size());
@@ -285,11 +334,30 @@ struct NetifState {
   bool has_default_sta = false;
   std::string hostname = "espressif";
   esp_netif_ip_info_t ip{};
+  // Gains (true) and losses (false) of the address that the link listener hasn't heard
+  // yet, queued with the change so the listener hears each one in order.
+  std::vector<bool> link_changes;
 };
 
 NetifState& netif_state() {
   static NetifState* s = new NetifState;
   return *s;
+}
+
+// Lock held. The address a join gets.
+void give_address(NetifState& n) {
+  if (n.ip.ip.addr == 0) n.link_changes.push_back(true);
+  n.ip.ip.addr = 0x0200000a;       // 10.0.0.2, network byte order
+  n.ip.netmask.addr = 0x00ffffff;  // 255.255.255.0
+  n.ip.gw.addr = 0x0100000a;       // 10.0.0.1
+}
+
+// Lock held. False if there was no address to take.
+bool take_address(NetifState& n) {
+  if (n.ip.ip.addr == 0) return false;
+  n.ip = {};
+  n.link_changes.push_back(false);
+  return true;
 }
 
 }  // namespace
@@ -306,14 +374,29 @@ esp_netif_obj* station_netif() {
 }
 }  // namespace
 
+void preflash_net_deliver_link_changes() {
+  std::lock_guard<std::mutex> deliver(g_listener_mutex);
+  NetifState& n = netif_state();
+  for (;;) {
+    bool up;
+    {
+      std::lock_guard<std::mutex> lock(n.mutex);
+      if (n.link_changes.empty()) return;
+      up = n.link_changes.front();
+      n.link_changes.erase(n.link_changes.begin());
+    }
+    if (g_link_listener) g_link_listener(up);
+  }
+}
+
 bool preflash_net_post_lost_ip() {
   {
     NetifState& n = netif_state();
     std::lock_guard<std::mutex> lock(n.mutex);
-    if (n.ip.ip.addr == 0) return false;
-    n.ip = {};
+    if (!take_address(n)) return false;
   }
   esp_event_post(IP_EVENT, IP_EVENT_STA_LOST_IP, nullptr, 0, pdMS_TO_TICKS(100));
+  preflash_net_deliver_link_changes();
   return true;
 }
 
@@ -324,9 +407,7 @@ void preflash_net_post_got_ip() {
     NetifState& n = netif_state();
     std::lock_guard<std::mutex> lock(n.mutex);
     netif = station_netif();
-    n.ip.ip.addr = 0x0200000a;       // 10.0.0.2, network byte order
-    n.ip.netmask.addr = 0x00ffffff;  // 255.255.255.0
-    n.ip.gw.addr = 0x0100000a;       // 10.0.0.1
+    give_address(n);
     event.esp_netif = netif;
     event.ip_info = n.ip;
     event.ip_changed = true;
@@ -350,8 +431,66 @@ const char* wifi_state() {
   return "off";
 }
 
-void net_set_online(bool online) { g_online = online; }
+void wifi_set_in_range(bool in_range) {
+  Radio& r = radio();
+  wifi_ap_record_t ap;
+  bool had_ip;
+  {
+    std::lock_guard<std::mutex> lock(r.mutex);
+    r.in_range = in_range;
+    if (in_range || !r.started || r.link == Link::Down) return;
+    had_ip = r.link == Link::Up;
+    ap = r.link == Link::Up ? r.ap : ap_for(ssid_text(r.config.sta.ssid));
+    r.link = Link::Down;
+    ++r.epoch;  // a join under way, or an address on its way, lapses
+  }
+  trace_wifi("out of range", ssid_text(ap.ssid), true);
+  post_disconnected(ap, WIFI_REASON_NO_AP_FOUND);
+  if (had_ip) preflash_net_post_lost_ip();
+}
+
+void net_set_online(bool online) {
+  std::lock_guard<std::mutex> deliver(g_listener_mutex);
+  if (g_online.exchange(online) == online) return;
+  if (g_online_listener) g_online_listener(online);
+}
 bool net_online() { return g_online; }
+
+bool net_has_address() {
+  NetifState& n = netif_state();
+  std::lock_guard<std::mutex> lock(n.mutex);
+  return n.ip.ip.addr != 0;
+}
+
+void set_link_listener(std::function<void(bool up)> listener) {
+  std::lock_guard<std::mutex> lock(g_listener_mutex);
+  g_link_listener = std::move(listener);
+}
+
+void set_online_listener(std::function<void(bool online)> listener) {
+  std::lock_guard<std::mutex> lock(g_listener_mutex);
+  g_online_listener = std::move(listener);
+}
+
+void net_set_address_for_test(bool has) {
+  {
+    NetifState& n = netif_state();
+    std::lock_guard<std::mutex> lock(n.mutex);
+    if (has) {
+      give_address(n);
+    } else {
+      take_address(n);
+    }
+  }
+  preflash_net_deliver_link_changes();
+}
+
+namespace wifi {
+void set_clock_for_test(Clock clock) {
+  std::lock_guard<std::mutex> lock(g_clock_mutex);
+  g_clock = std::move(clock);
+}
+}  // namespace wifi
 
 }  // namespace preflash
 
@@ -385,10 +524,13 @@ esp_netif_t* esp_netif_create_default_wifi_sta(void) {
 }
 
 void esp_netif_destroy(esp_netif_t*) {
-  NetifState& n = netif_state();
-  std::lock_guard<std::mutex> lock(n.mutex);
-  n.has_default_sta = false;
-  n.ip = {};
+  {
+    NetifState& n = netif_state();
+    std::lock_guard<std::mutex> lock(n.mutex);
+    n.has_default_sta = false;
+    take_address(n);
+  }
+  preflash_net_deliver_link_changes();
 }
 
 void esp_netif_destroy_default_wifi(void* netif) { esp_netif_destroy(static_cast<esp_netif_t*>(netif)); }
@@ -537,6 +679,7 @@ esp_err_t esp_wifi_get_config(wifi_interface_t interface, wifi_config_t* conf) {
 esp_err_t esp_wifi_connect(void) {
   Radio& r = radio();
   uint64_t epoch;
+  milliseconds delay;
   {
     std::lock_guard<std::mutex> lock(r.mutex);
     if (!r.inited) return ESP_ERR_WIFI_NOT_INIT;
@@ -546,10 +689,12 @@ esp_err_t esp_wifi_connect(void) {
     if (!r.config_set || r.config.sta.ssid[0] == 0) return ESP_ERR_WIFI_SSID;
     r.link = Link::Joining;
     r.join_fails = g_force_failure.load();
+    r.join_out_of_range = !r.in_range;
+    delay = r.join_out_of_range ? kNoApDelay : kJoinDelay;
     epoch = ++r.epoch;  // a join already under way is replaced
     trace_wifi("join", ssid_text(r.config.sta.ssid));
   }
-  r.scheduler.after(kJoinDelay, [epoch] { finish_join(epoch); });
+  r.scheduler.after(delay, [epoch] { finish_join(epoch); });
   return ESP_OK;
 }
 

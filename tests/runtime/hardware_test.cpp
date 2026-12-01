@@ -5,13 +5,17 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <thread>
 
+#include "esp_event.h"
 #include "esp_http_client.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
 #include "preflash/board.h"
 #include "preflash/bus.h"
 #include "preflash/chips.h"
@@ -138,7 +142,43 @@ TEST_F(Hardware, EveryBoardCanTurn) {
 TEST_F(Hardware, UnknownNamesAndValuesSaySo) {
   EXPECT_EQ(hardware::set("toaster", "on"), "no hardware called toaster");
   EXPECT_EQ(hardware::set("rtc", "soggy"), "rtc takes healthy or flat");
-  EXPECT_EQ(hardware::set("wifi", "other"), "wifi takes mac");
+  EXPECT_EQ(hardware::set("wifi", "other"), "wifi takes mac or off");
+}
+
+TEST_F(Hardware, WifiCanBeTurnedOff) {
+  const json wifi = item("wifi");
+  ASSERT_EQ(wifi["options"].size(), 2u);
+  EXPECT_EQ(wifi["options"][0]["value"], "mac");
+  EXPECT_EQ(wifi["options"][0]["label"], "the computer's connection");
+  EXPECT_EQ(wifi["options"][1]["value"], "off");
+  EXPECT_EQ(wifi["options"][1]["label"], "off: no network in range");
+  EXPECT_EQ(wifi["applies"], "now");
+
+  ASSERT_EQ(esp_event_loop_create_default(), ESP_OK);
+  ASSERT_EQ(esp_netif_init(), ESP_OK);
+  esp_netif_t* netif = esp_netif_create_default_wifi_sta();
+  wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+  ASSERT_EQ(esp_wifi_init(&cfg), ESP_OK);
+  ASSERT_EQ(esp_wifi_set_mode(WIFI_MODE_STA), ESP_OK);
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  wifi_config_t config = {};
+  std::memcpy(config.sta.ssid, "Preflash Fake Home", 18);
+  ASSERT_EQ(esp_wifi_set_config(WIFI_IF_STA, &config), ESP_OK);
+  ASSERT_EQ(esp_wifi_connect(), ESP_OK);
+  for (int tries = 0; tries < 300 && !preflash::net_has_address(); ++tries) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_TRUE(preflash::net_has_address());
+
+  EXPECT_EQ(hardware::set("wifi", "off"), "");
+  EXPECT_FALSE(preflash::net_has_address());
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  EXPECT_EQ(hardware::set("wifi", "mac"), "");
+
+  esp_wifi_stop();
+  esp_wifi_deinit();
+  esp_netif_destroy(netif);
+  esp_event_loop_delete_default();
 }
 
 TEST_F(Hardware, RotationTurnsGravityLive) {
