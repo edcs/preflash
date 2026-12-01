@@ -300,6 +300,7 @@ function(idf_component_register)
     list(APPEND includes "${dir}")
   endforeach()
   set_property(GLOBAL APPEND PROPERTY PREFLASH_PROJECT_INCLUDES "${includes}")
+  set_property(GLOBAL APPEND PROPERTY PREFLASH_REQUIRED_COMPONENTS ${arg_REQUIRES} ${arg_PRIV_REQUIRES})
 
   preflash_component_sources(sources)
   if(sources)
@@ -339,10 +340,36 @@ function(preflash_add_lvgl dir config_dir)
                          INCLUDE_DIRS "${dir}" "${dir}/src" "${dir}/..")
 endfunction()
 
+# ESP-IDF's json component, which is cJSON. Fetched only for a project that asks for it, so
+# that the others build with no network.
+function(preflash_add_json)
+  include("${PREFLASH_RUNTIME_DIR}/cache.cmake")
+  include(FetchContent)
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+    set(extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  endif()
+  # The folder named in SOURCE_SUBDIR doesn't exist, so cJSON's own build stays out of it.
+  FetchContent_Declare(preflash_cjson
+      URL https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.18.tar.gz
+      URL_HASH SHA256=3aa806844a03442c00769b83e99970be70fbef03735ff898f4811dd03b9f5ee5
+      DOWNLOAD_DIR "${preflash_cache}"
+      ${extract_timestamp}
+      SOURCE_SUBDIR no-cmake-build)
+  FetchContent_MakeAvailable(preflash_cjson)
+
+  set(COMPONENT_NAME json)
+  set(COMPONENT_DIR "${preflash_cjson_SOURCE_DIR}")
+  idf_component_register(SRCS cJSON.c cJSON_Utils.c INCLUDE_DIRS .)
+endfunction()
+
 function(preflash_add_components config_dir)
   preflash_find_project_components(component_dirs)
+  set(has_json FALSE)
   foreach(dir IN LISTS component_dirs)
     get_filename_component(COMPONENT_NAME "${dir}" NAME)
+    if(COMPONENT_NAME STREQUAL "json")
+      set(has_json TRUE)
+    endif()
     set(COMPONENT_DIR "${dir}")
     if(COMPONENT_NAME STREQUAL "lvgl__lvgl")
       preflash_add_lvgl("${dir}" "${config_dir}")
@@ -350,6 +377,10 @@ function(preflash_add_components config_dir)
       add_subdirectory("${dir}" "${CMAKE_BINARY_DIR}/components/${COMPONENT_NAME}")
     endif()
   endforeach()
+  get_property(required GLOBAL PROPERTY PREFLASH_REQUIRED_COMPONENTS)
+  if(NOT has_json AND "json" IN_LIST required)
+    preflash_add_json()
+  endif()
 endfunction()
 
 # The version esp_app_get_description reports, found as ESP-IDF finds it: PROJECT_VER, or else

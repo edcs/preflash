@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "esp_bit_defs.h"
 #include "esp_event_base.h"
 
 #ifdef __cplusplus

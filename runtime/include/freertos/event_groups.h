@@ -1,5 +1,6 @@
 #pragma once
 
+#include "esp_bit_defs.h"
 #include "freertos/FreeRTOS.h"
 
 #ifdef __cplusplus
