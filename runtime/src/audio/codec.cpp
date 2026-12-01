@@ -10,7 +10,10 @@
 #include <vector>
 
 #include "bsp/audio.h"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
 #include "preflash/audio.h"
+#include "preflash/fail.h"
 
 namespace preflash {
 namespace {
@@ -144,6 +147,80 @@ esp_codec_dev_handle_t bsp_audio_codec_speaker_init(void) {
   esp_io_expander_set_dir(expander, BSP_POWER_AMP_IO, IO_EXPANDER_OUTPUT);
   esp_io_expander_set_level(expander, BSP_POWER_AMP_IO, true);
   return &preflash::speaker();
+}
+
+// The interfaces firmware builds a codec device from. Its calls only pass them on, so
+// one of each is enough, and deleting one leaves it for the next.
+const audio_codec_gpio_if_t* audio_codec_new_gpio(void) {
+  static const audio_codec_gpio_if_t gpio = {};
+  return &gpio;
+}
+
+const audio_codec_ctrl_if_t* audio_codec_new_i2c_ctrl(audio_codec_i2c_cfg_t* i2c_cfg) {
+  static const audio_codec_ctrl_if_t ctrl = {};
+  return i2c_cfg ? &ctrl : nullptr;
+}
+
+const audio_codec_data_if_t* audio_codec_new_i2s_data(audio_codec_i2s_cfg_t* i2s_cfg) {
+  static const audio_codec_data_if_t data = {};
+  return i2s_cfg ? &data : nullptr;
+}
+
+const audio_codec_if_t* es8311_codec_new(es8311_codec_cfg_t* codec_cfg) {
+  static const audio_codec_if_t es8311 = {};
+  if (!codec_cfg || !codec_cfg->ctrl_if) return nullptr;
+  switch (codec_cfg->codec_mode) {
+    case ESP_CODEC_DEV_WORK_MODE_DAC:
+      return &es8311;
+    case ESP_CODEC_DEV_WORK_MODE_ADC:
+      preflash_unsupported("es8311_codec_new",
+                           "ESP_CODEC_DEV_WORK_MODE_ADC: there is no microphone, only the speaker");
+    case ESP_CODEC_DEV_WORK_MODE_BOTH:
+      preflash_unsupported("es8311_codec_new",
+                           "ESP_CODEC_DEV_WORK_MODE_BOTH: there is no microphone, only the speaker "
+                           "(use ESP_CODEC_DEV_WORK_MODE_DAC)");
+    default:
+      preflash_unsupported("es8311_codec_new",
+                           "only ESP_CODEC_DEV_WORK_MODE_DAC, the speaker, is modelled");
+  }
+}
+
+int audio_codec_delete_gpio_if(const audio_codec_gpio_if_t* gpio_if) {
+  return gpio_if ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_INVALID_ARG;
+}
+
+int audio_codec_delete_ctrl_if(const audio_codec_ctrl_if_t* ctrl_if) {
+  return ctrl_if ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_INVALID_ARG;
+}
+
+int audio_codec_delete_data_if(const audio_codec_data_if_t* data_if) {
+  return data_if ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_INVALID_ARG;
+}
+
+int audio_codec_delete_codec_if(const audio_codec_if_t* codec_if) {
+  return codec_if ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_INVALID_ARG;
+}
+
+esp_codec_dev_handle_t esp_codec_dev_new(esp_codec_dev_cfg_t* codec_dev_cfg) {
+  if (!codec_dev_cfg) return nullptr;
+  switch (codec_dev_cfg->dev_type) {
+    case ESP_CODEC_DEV_TYPE_OUT:
+      return &preflash::speaker();
+    case ESP_CODEC_DEV_TYPE_IN:
+      preflash_unsupported("esp_codec_dev_new",
+                           "ESP_CODEC_DEV_TYPE_IN: there is no microphone, only the speaker");
+    case ESP_CODEC_DEV_TYPE_IN_OUT:
+      preflash_unsupported("esp_codec_dev_new",
+                           "ESP_CODEC_DEV_TYPE_IN_OUT: there is no microphone, only the speaker "
+                           "(use ESP_CODEC_DEV_TYPE_OUT)");
+    default:
+      preflash_unsupported("esp_codec_dev_new",
+                           "only ESP_CODEC_DEV_TYPE_OUT, the speaker, is modelled");
+  }
+}
+
+void esp_codec_dev_delete(esp_codec_dev_handle_t codec) {
+  if (codec == &preflash::speaker()) esp_codec_dev_close(codec);
 }
 
 int esp_codec_dev_open(esp_codec_dev_handle_t codec, esp_codec_dev_sample_info_t* fs) {

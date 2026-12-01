@@ -8,6 +8,9 @@
 #include <vector>
 
 #include "bsp/audio.h"
+#include "driver/i2s_std.h"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
 #include "fake_clock.h"
 #include "preflash/audio.h"
 
@@ -417,6 +420,183 @@ TEST_F(Codec, TapWithASinkStillQueues) {
   EXPECT_EQ(tap.writes[0].size(), pcm.size());
   EXPECT_EQ(tap.writes[0][0], 500);
   preflash::audio::remove_tap(id);
+}
+
+namespace {
+
+// Firmware that doesn't use the board package builds the speaker itself, from an I2S
+// channel up through the ES8311's driver, as esp_codec_dev's examples do.
+class Audio : public testing::Test {
+ protected:
+  void SetUp() override {
+    preflash::audio::set_sink(nullptr);
+    preflash::audio::set_device_request({});
+  }
+  void TearDown() override {
+    preflash::audio::clear_taps();
+    preflash::audio::set_clock_for_test({});
+    if (speaker_) esp_codec_dev_close(speaker_);
+    if (tx_) {
+      i2s_channel_disable(tx_);
+      i2s_del_channel(tx_);
+    }
+    preflash::audio::set_sink(nullptr);
+    preflash::audio::set_device_request({});
+  }
+
+  // The chain, built as firmware would build it, ending in the codec device.
+  esp_codec_dev_handle_t build_chain() {
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    chan_cfg.auto_clear = true;
+    EXPECT_EQ(i2s_new_channel(&chan_cfg, &tx_, nullptr), ESP_OK);
+    EXPECT_NE(tx_, nullptr);
+
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(44100),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                        I2S_SLOT_MODE_STEREO),
+        .gpio_cfg =
+            {
+                .mclk = GPIO_NUM_5,
+                .bclk = GPIO_NUM_16,
+                .ws = GPIO_NUM_7,
+                .dout = GPIO_NUM_6,
+                .din = I2S_GPIO_UNUSED,
+                .invert_flags = {.mclk_inv = false, .bclk_inv = false, .ws_inv = false},
+            },
+    };
+    EXPECT_EQ(i2s_channel_init_std_mode(tx_, &std_cfg), ESP_OK);
+    EXPECT_EQ(i2s_channel_enable(tx_), ESP_OK);
+
+    audio_codec_i2s_cfg_t i2s_cfg = {};
+    i2s_cfg.port = I2S_NUM_0;
+    i2s_cfg.tx_handle = tx_;
+    const audio_codec_data_if_t* data_if = audio_codec_new_i2s_data(&i2s_cfg);
+    EXPECT_NE(data_if, nullptr);
+
+    audio_codec_i2c_cfg_t i2c_cfg = {};
+    i2c_cfg.port = 0;
+    i2c_cfg.addr = ES8311_CODEC_DEFAULT_ADDR;
+    const audio_codec_ctrl_if_t* ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
+    EXPECT_NE(ctrl_if, nullptr);
+    const audio_codec_gpio_if_t* gpio_if = audio_codec_new_gpio();
+    EXPECT_NE(gpio_if, nullptr);
+
+    es8311_codec_cfg_t es_cfg = {};
+    es_cfg.ctrl_if = ctrl_if;
+    es_cfg.gpio_if = gpio_if;
+    es_cfg.codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC;
+    es_cfg.pa_pin = -1;
+    es_cfg.use_mclk = true;
+    es_cfg.hw_gain = {3.3, 3.3};
+    const audio_codec_if_t* codec_if = es8311_codec_new(&es_cfg);
+    EXPECT_NE(codec_if, nullptr);
+
+    esp_codec_dev_cfg_t dev_cfg = {};
+    dev_cfg.dev_type = ESP_CODEC_DEV_TYPE_OUT;
+    dev_cfg.codec_if = codec_if;
+    dev_cfg.data_if = data_if;
+    speaker_ = esp_codec_dev_new(&dev_cfg);
+    return speaker_;
+  }
+
+  static esp_codec_dev_sample_info_t stereo_44k() {
+    esp_codec_dev_sample_info_t fs = {};
+    fs.bits_per_sample = 16;
+    fs.channel = 2;
+    fs.sample_rate = 44100;
+    return fs;
+  }
+
+  i2s_chan_handle_t tx_ = nullptr;
+  esp_codec_dev_handle_t speaker_ = nullptr;
+  FakeClock fake_;
+};
+
+}  // namespace
+
+TEST_F(Audio, AHandBuiltChainReachesTheSpeaker) {
+  esp_codec_dev_handle_t codec = build_chain();
+  ASSERT_NE(codec, nullptr);
+  EXPECT_EQ(codec, bsp_audio_codec_speaker_init()) << "the one speaker";
+
+  preflash::audio::set_clock_for_test(fake_.clock());
+  ASSERT_EQ(bsp_audio_poweramp_enable(true), ESP_OK);
+  FakeTap tap;
+  const int id = preflash::audio::add_tap(&tap);
+  auto fs = stereo_44k();
+  ASSERT_EQ(esp_codec_dev_open(codec, &fs), ESP_CODEC_DEV_OK);
+  ASSERT_EQ(esp_codec_dev_set_out_vol(codec, 100), ESP_CODEC_DEV_OK);
+  std::vector<int16_t> pcm(441 * 2);  // 10 ms of stereo
+  for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<int16_t>(i);
+  ASSERT_EQ(esp_codec_dev_write(codec, pcm.data(), static_cast<int>(pcm.size() * 2)),
+            ESP_CODEC_DEV_OK);
+
+  ASSERT_EQ(tap.formats.size(), 1u);
+  EXPECT_EQ(tap.formats[0].rate, 44100);
+  EXPECT_EQ(tap.formats[0].channels, 2);
+  ASSERT_EQ(tap.writes.size(), 1u);
+  EXPECT_EQ(tap.writes[0], pcm);
+  preflash::audio::remove_tap(id);
+}
+
+TEST_F(Audio, HandBuiltWritesArePacedAtTheI2sRate) {
+  esp_codec_dev_handle_t codec = build_chain();
+  ASSERT_NE(codec, nullptr);
+  preflash::audio::set_clock_for_test(fake_.clock());
+  auto fs = stereo_44k();
+  ASSERT_EQ(esp_codec_dev_open(codec, &fs), ESP_CODEC_DEV_OK);
+  std::vector<int16_t> pcm(441 * 2);  // 10 ms
+  constexpr int kWrites = 100;        // 1 s of sound
+  const auto start = fake_.now;
+  for (int i = 0; i < kWrites; ++i)
+    ASSERT_EQ(esp_codec_dev_write(codec, pcm.data(), static_cast<int>(pcm.size() * 2)),
+              ESP_CODEC_DEV_OK);
+  std::vector<long long> deadlines;
+  for (int k = 1; k <= kWrites; ++k) deadlines.push_back(k * 10'000 - 20'000);
+  EXPECT_EQ(fake_.wakes_after(start), deadlines);
+  EXPECT_EQ(fake_.now - start, std::chrono::seconds(1) - kPlayAhead);
+}
+
+TEST_F(Audio, EnablingAnUninitialisedChannelIsRefused) {
+  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  ASSERT_EQ(i2s_new_channel(&chan_cfg, &tx_, nullptr), ESP_OK);
+  EXPECT_EQ(i2s_channel_enable(tx_), ESP_ERR_INVALID_STATE);
+  EXPECT_EQ(i2s_channel_disable(tx_), ESP_ERR_INVALID_STATE) << "never started";
+}
+
+TEST_F(Audio, NewChannelGivesAHandleForEachDirectionAskedFor) {
+  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  i2s_chan_handle_t rx = nullptr;
+  ASSERT_EQ(i2s_new_channel(&chan_cfg, &tx_, &rx), ESP_OK);
+  EXPECT_NE(tx_, nullptr);
+  EXPECT_NE(rx, nullptr);
+  EXPECT_NE(tx_, rx);
+  EXPECT_EQ(i2s_del_channel(rx), ESP_OK);
+  EXPECT_EQ(i2s_new_channel(&chan_cfg, nullptr, nullptr), ESP_ERR_INVALID_ARG);
+}
+
+TEST_F(Audio, ARunningChannelCannotBeDeleted) {
+  build_chain();
+  EXPECT_EQ(i2s_del_channel(tx_), ESP_ERR_INVALID_STATE);
+  EXPECT_EQ(i2s_channel_init_std_mode(tx_, nullptr), ESP_ERR_INVALID_ARG);
+}
+
+TEST_F(Audio, AnInputCodecIsUnsupported) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  audio_codec_i2c_cfg_t i2c_cfg = {};
+  i2c_cfg.addr = ES8311_CODEC_DEFAULT_ADDR;
+  es8311_codec_cfg_t es_cfg = {};
+  es_cfg.ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
+  es_cfg.gpio_if = audio_codec_new_gpio();
+  es_cfg.codec_mode = ESP_CODEC_DEV_WORK_MODE_ADC;
+  EXPECT_DEATH(es8311_codec_new(&es_cfg), "ESP_CODEC_DEV_WORK_MODE_ADC");
+  es_cfg.codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH;
+  EXPECT_DEATH(es8311_codec_new(&es_cfg), "ESP_CODEC_DEV_WORK_MODE_BOTH");
+
+  esp_codec_dev_cfg_t dev_cfg = {};
+  dev_cfg.dev_type = ESP_CODEC_DEV_TYPE_IN;
+  EXPECT_DEATH(esp_codec_dev_new(&dev_cfg), "ESP_CODEC_DEV_TYPE_IN");
 }
 
 TEST(Expander, SetThenGetLevel) {
