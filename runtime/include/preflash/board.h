@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -39,8 +40,9 @@ struct Board {
   std::vector<ChipEntry> i2c;
   Backlight backlight;
   std::string audio_codec;
-  std::optional<int> power_amp_bit;  // the expander bit that switches the speaker amp
-  std::vector<Button> buttons;       // in the board file's order, which is the strip's
+  std::optional<int> power_amp_bit;   // the expander bit that switches the speaker amp
+  std::optional<size_t> psram_bytes;  // the external RAM, if the board has any
+  std::vector<Button> buttons;        // in the board file's order, which is the strip's
 };
 
 // The board named by PREFLASH_BOARD, loaded on first use.

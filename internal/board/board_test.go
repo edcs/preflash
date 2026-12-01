@@ -411,3 +411,40 @@ func TestStockBoardsListTheirButtons(t *testing.T) {
 	require.NotNil(t, p.HoldExpander)
 	assert.Equal(t, 6, *p.HoldExpander)
 }
+
+func TestPSRAMComesFromTheBoardFile(t *testing.T) {
+	b, err := Load(stock)
+	require.NoError(t, err)
+	require.NotNil(t, b.PSRAMBytes)
+	assert.Equal(t, int64(8388608), *b.PSRAMBytes)
+	out, err := Resolve(b)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"psram_bytes":8388608`)
+
+	// A board that says nothing leaves the key out.
+	none := writeBoard(t, "name: X\ndisplay:\n  width: 480\n  height: 320\ni2c: []\nbacklight:\n  pin: gpio4\n  active_low: true\naudio_codec: none\n")
+	b, err = Load(none)
+	require.NoError(t, err)
+	assert.Nil(t, b.PSRAMBytes)
+	out, err = Resolve(b)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "psram_bytes")
+
+	// An extending board inherits it and may change it.
+	b, err = Load(writeBoard(t, "name: X\nextends: ESP32-S3-Touch-LCD-4B\n"))
+	require.NoError(t, err)
+	require.NotNil(t, b.PSRAMBytes)
+	assert.Equal(t, int64(8388608), *b.PSRAMBytes)
+	b, err = Load(writeBoard(t, "name: X\nextends: ESP32-S3-Touch-LCD-4B\nchanges:\n  psram_mb: 2\n"))
+	require.NoError(t, err)
+	require.NotNil(t, b.PSRAMBytes)
+	assert.Equal(t, int64(2*1024*1024), *b.PSRAMBytes)
+}
+
+func TestABadPSRAMSizeNamesIt(t *testing.T) {
+	for _, value := range []string{"0", "-1", `"lots"`, "8.5"} {
+		_, err := Load(writeBoard(t, "name: X\nextends: ESP32-S3-Touch-LCD-4B\nchanges:\n  psram_mb: "+value+"\n"))
+		require.Error(t, err, value)
+		assert.Contains(t, err.Error(), "psram_mb", value)
+	}
+}

@@ -158,6 +158,25 @@ TEST(Board, ExpanderBitsAreOptional) {
   EXPECT_EQ(b.power_amp_bit, 3);
 }
 
+TEST(Board, PsramBytesIsRead) {
+  std::string json = kBoard;
+  json.replace(json.find("\"audio_codec\""), 13, "\"psram_bytes\": 8388608, \"audio_codec\"");
+  EXPECT_EQ(preflash::parse_board(json).psram_bytes, 8388608u);
+}
+
+TEST(Board, PsramBytesIsOptional) {
+  EXPECT_FALSE(preflash::parse_board(kBoard).psram_bytes.has_value());
+}
+
+TEST(Board, ABadPsramSizeNamesIt) {
+  for (const char* value : {"0", "-1", "\"lots\"", "1.5"}) {
+    std::string json = kBoard;
+    json.replace(json.find("\"audio_codec\""), 13,
+                 std::string("\"psram_bytes\": ") + value + ", \"audio_codec\"");
+    EXPECT_NE(board_error(json).find("psram_bytes"), std::string::npos) << value;
+  }
+}
+
 TEST(Board, AnExpanderBitMustBeOnTheExpander) {
   std::string json = kBoard;
   json.replace(json.find(", \"enable_pin\": 43"), 18, ", \"enable_expander_bit\": 8");
