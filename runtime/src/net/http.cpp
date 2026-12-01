@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -118,6 +119,8 @@ struct esp_http_client {
   std::string body;
   size_t body_read = 0;  // the part of body already handed out
   int64_t total_read = 0;
+  sockaddr_storage peer{};       // where the latest connection went, for the route rule
+  bool has_peer = false;
   bool blocked_offline = false;  // the route rule refused a connection while offline
   bool announced = false;  // the connected event has been sent
   int last_errno = 0;      // kept from the transfer, which is gone by the time it's asked for
@@ -235,6 +238,7 @@ struct esp_http_client {
       return false;
     }
     blocked_offline = false;
+    has_peer = false;
     curl_easy_setopt(easy, CURLOPT_OPENSOCKETFUNCTION, &open_socket);
     curl_easy_setopt(easy, CURLOPT_OPENSOCKETDATA, this);
     curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
@@ -327,6 +331,14 @@ struct esp_http_client {
     curl_multi_poll(multi, nullptr, 0, paused ? 5 : 100, &fds);
   }
 
+  // Whether the connection in use may still carry traffic: not without an address, and
+  // not to a public peer once the internet is offline. A LAN peer stays reachable.
+  bool route_open() const {
+    if (!preflash::net_has_address()) return false;
+    return !has_peer ||
+           preflash::route_to(reinterpret_cast<const sockaddr*>(&peer)) == preflash::Route::Open;
+  }
+
   void note_failure() {
     if (result == CURLE_OK) return;
     // The curl text names the cause, such as an untrusted certificate or a refused connection.
@@ -348,6 +360,10 @@ curl_socket_t open_socket(void* userdata, curlsocktype purpose, curl_sockaddr* a
     // (a Unix socket, say) isn't network traffic.
     const bool whole = (address->family == AF_INET && length >= sizeof(sockaddr_in)) ||
                        (address->family == AF_INET6 && length >= sizeof(sockaddr_in6));
+    if (whole) {
+      client->peer = copy;
+      client->has_peer = true;
+    }
     if (whole && preflash::route_to(reinterpret_cast<sockaddr*>(&copy)) ==
                      preflash::Route::Offline) {
       client->blocked_offline = true;
@@ -576,7 +592,7 @@ int esp_http_client_read(esp_http_client_handle_t client, char* buffer, int len)
   if (!client || !buffer || len < 0) return -1;
   if (!client->easy) return -1;
   while (client->body.size() == client->body_read && !client->done) {
-    if (!preflash::net_has_address()) return -1;
+    if (!client->route_open()) return -1;
     client->pump();
   }
   const size_t available = client->body.size() - client->body_read;
@@ -643,3 +659,15 @@ esp_err_t esp_http_client_cleanup(esp_http_client_handle_t client) {
 }
 
 }  // extern "C"
+
+namespace preflash {
+
+void http_set_peer_for_test(esp_http_client_handle_t client, const char* address) {
+  sockaddr_in peer{};
+  peer.sin_family = AF_INET;
+  inet_pton(AF_INET, address, &peer.sin_addr);
+  std::memcpy(&client->peer, &peer, sizeof peer);
+  client->has_peer = true;
+}
+
+}  // namespace preflash

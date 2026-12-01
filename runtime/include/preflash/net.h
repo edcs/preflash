@@ -52,6 +52,10 @@ void set_online_listener(std::function<void(bool online)> listener);
 // network needn't run one. The link listener hears it as a real change.
 void net_set_address_for_test(bool has);
 
+// Test seam: records an IPv4 address as the peer of an HTTP client's current connection,
+// since a local test server can't be a public one.
+void http_set_peer_for_test(struct esp_http_client* client, const char* address);
+
 }  // namespace preflash
 
 namespace preflash::wifi {

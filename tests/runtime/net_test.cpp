@@ -628,6 +628,7 @@ class LocalServer {
     return "http://127.0.0.1:" + std::to_string(port_) + path;
   }
   int port() const { return port_; }
+  void release() { release_ = true; }
   std::string last_request() {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_request_;
@@ -657,6 +658,14 @@ class LocalServer {
         const std::string body(300000, 'x');
         reply = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) +
                 "\r\nConnection: close\r\n\r\n" + body;
+      } else if (request.rfind("GET /stall", 0) == 0) {
+        // Five bytes now and five once the test lets go, so a read can land between.
+        const std::string head =
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello";
+        send(client, head.data(), head.size(), 0);
+        for (int i = 0; i < 300 && !release_.load(); ++i)
+          std::this_thread::sleep_for(10ms);
+        reply = "world";
       } else if (request.rfind("GET /missing", 0) == 0) {
         reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
       } else if (request.rfind("GET /chunked", 0) == 0) {
@@ -683,6 +692,7 @@ class LocalServer {
   int fd_ = -1;
   int port_ = 0;
   std::atomic<bool> stop_{false};
+  std::atomic<bool> release_{false};
   std::thread thread_;
   std::mutex mutex_;
   std::string last_request_;
@@ -948,6 +958,45 @@ TEST_F(Http, OfflineStillReachesLocalhostByName) {
   const Reply reply = get("http://localhost:" + std::to_string(server.port()) + "/hello");
   EXPECT_EQ(reply.open, ESP_OK);
   EXPECT_EQ(reply.status, 200);
+}
+
+namespace {
+
+// Reads what a stalled stream gives: the first five bytes, then the rest once the
+// server is released. Returns the first read, then the second.
+std::pair<int, int> stalled_reads(LocalServer& server, const char* peer, bool offline_before_second) {
+  esp_http_client_config_t cfg = {};
+  const std::string url = server.url("/stall");
+  cfg.url = url.c_str();
+  cfg.timeout_ms = 3000;
+  esp_http_client_handle_t client = esp_http_client_init(&cfg);
+  EXPECT_EQ(esp_http_client_open(client, 0), ESP_OK);
+  esp_http_client_fetch_headers(client);
+  if (peer) preflash::http_set_peer_for_test(client, peer);
+  char buf[16];
+  const int first = esp_http_client_read(client, buf, sizeof buf);
+  if (offline_before_second) preflash::net_set_online(false);
+  server.release();
+  const int second = esp_http_client_read(client, buf, sizeof buf);
+  esp_http_client_close(client);
+  esp_http_client_cleanup(client);
+  return {first, second};
+}
+
+}  // namespace
+
+TEST_F(Http, AStreamToTheLanKeepsReadingWhenOffline) {
+  LocalServer server;
+  const auto [first, second] = stalled_reads(server, nullptr, true);
+  EXPECT_EQ(first, 5);
+  EXPECT_EQ(second, 5);
+}
+
+TEST_F(Http, AStreamToAPublicPeerStopsWhenOffline) {
+  LocalServer server;
+  const auto [first, second] = stalled_reads(server, "203.0.113.1", true);
+  EXPECT_EQ(first, 5);
+  EXPECT_EQ(second, -1);
 }
 
 TEST_F(Http, RefusedConnectionFailsToOpen) {
