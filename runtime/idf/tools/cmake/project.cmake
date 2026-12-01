@@ -300,7 +300,6 @@ function(idf_component_register)
     list(APPEND includes "${dir}")
   endforeach()
   set_property(GLOBAL APPEND PROPERTY PREFLASH_PROJECT_INCLUDES "${includes}")
-  set_property(GLOBAL APPEND PROPERTY PREFLASH_REQUIRED_COMPONENTS ${arg_REQUIRES} ${arg_PRIV_REQUIRES})
 
   preflash_component_sources(sources)
   if(sources)
@@ -340,8 +339,8 @@ function(preflash_add_lvgl dir config_dir)
                          INCLUDE_DIRS "${dir}" "${dir}/src" "${dir}/..")
 endfunction()
 
-# ESP-IDF's json component, which is cJSON. Fetched only for a project that asks for it, so
-# that the others build with no network.
+# ESP-IDF's json component, which is cJSON. ESP-IDF builds it for every project and a main
+# with no REQUIRES sees it, so it is always added; the download is cached after the first.
 function(preflash_add_json)
   include("${PREFLASH_RUNTIME_DIR}/cache.cmake")
   include(FetchContent)
@@ -377,8 +376,7 @@ function(preflash_add_components config_dir)
       add_subdirectory("${dir}" "${CMAKE_BINARY_DIR}/components/${COMPONENT_NAME}")
     endif()
   endforeach()
-  get_property(required GLOBAL PROPERTY PREFLASH_REQUIRED_COMPONENTS)
-  if(NOT has_json AND "json" IN_LIST required)
+  if(NOT has_json)
     preflash_add_json()
   endif()
 endfunction()
