@@ -47,6 +47,14 @@ wait_for_output "probe: 0x18 ok"
 wait_for_output "probe: 0x7e not found"
 wait_for_output "probe: scratch device removed"
 
+# Writes block at the I2S rate: a second of sound takes about a second to write.
+pf send --project "$project" "tone 1000"
+wait_for_output "tone: wrote"
+tone_line="$(grep -o 'tone: wrote [0-9]* frames in [0-9]* ms' "$app_log" | tail -1)"
+read -r tone_frames tone_ms <<< "$(sed -E 's/tone: wrote ([0-9]+) frames in ([0-9]+) ms/\1 \2/' <<< "$tone_line")"
+[ "$tone_frames" -ge 44100 ] && [ "$tone_frames" -le 44541 ] || fail "the tone wrote $tone_frames frames" "$tone_line"
+[ "$tone_ms" -ge 900 ] || fail "the tone took $tone_ms ms, so writes didn't pace" "$tone_line"
+
 # LVGL drew the QR code and the label, so the frame holds more than one colour.
 pf shot --project "$project" "$scratch/frame.bmp"
 python3 -I - "$scratch/frame.bmp" <<'PY' || fail "the screen is blank"

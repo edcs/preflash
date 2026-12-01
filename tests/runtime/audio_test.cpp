@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -13,6 +15,7 @@
 #include "esp_codec_dev_defaults.h"
 #include "fake_clock.h"
 #include "preflash/audio.h"
+#include "preflash/bus.h"
 
 namespace {
 
@@ -429,6 +432,7 @@ namespace {
 class Audio : public testing::Test {
  protected:
   void SetUp() override {
+    preflash::expander_power_on();  // every pin an input: the amp is off
     preflash::audio::set_sink(nullptr);
     preflash::audio::set_device_request({});
   }
@@ -508,6 +512,25 @@ class Audio : public testing::Test {
     return fs;
   }
 
+  // Writes one non-zero 10 ms block and returns what the tap heard of it.
+  std::vector<int16_t> hear_block(esp_codec_dev_handle_t codec, FakeTap& tap) {
+    std::vector<int16_t> pcm(441 * 2);
+    for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<int16_t>(i + 1);
+    const size_t before = tap.writes.size();
+    EXPECT_EQ(esp_codec_dev_write(codec, pcm.data(), static_cast<int>(pcm.size() * 2)),
+              ESP_CODEC_DEV_OK);
+    EXPECT_EQ(tap.writes.size(), before + 1);
+    heard_ = tap.writes.empty() ? std::vector<int16_t>{} : tap.writes.back();
+    sent_ = pcm;
+    return heard_;
+  }
+  void amp(bool on) {
+    esp_io_expander_handle_t io = bsp_io_expander_init();
+    ASSERT_EQ(esp_io_expander_set_dir(io, BSP_POWER_AMP_IO, IO_EXPANDER_OUTPUT), ESP_OK);
+    ASSERT_EQ(esp_io_expander_set_level(io, BSP_POWER_AMP_IO, on), ESP_OK);
+  }
+
+  std::vector<int16_t> heard_, sent_;
   i2s_chan_handle_t tx_ = nullptr;
   esp_codec_dev_handle_t speaker_ = nullptr;
   FakeClock fake_;
@@ -537,6 +560,104 @@ TEST_F(Audio, AHandBuiltChainReachesTheSpeaker) {
   EXPECT_EQ(tap.formats[0].channels, 2);
   ASSERT_EQ(tap.writes.size(), 1u);
   EXPECT_EQ(tap.writes[0], pcm);
+  preflash::audio::remove_tap(id);
+}
+
+TEST_F(Audio, SilentUntilTheAmpIsOn) {
+  esp_codec_dev_handle_t codec = build_chain();
+  ASSERT_NE(codec, nullptr);
+  preflash::audio::set_clock_for_test(fake_.clock());
+  FakeTap tap;
+  const int id = preflash::audio::add_tap(&tap);
+  auto fs = stereo_44k();
+  ASSERT_EQ(esp_codec_dev_open(codec, &fs), ESP_CODEC_DEV_OK);
+  hear_block(codec, tap);
+  EXPECT_EQ(heard_, std::vector<int16_t>(sent_.size(), 0));
+  amp(true);
+  hear_block(codec, tap);
+  EXPECT_EQ(heard_, sent_);
+  preflash::audio::remove_tap(id);
+}
+
+TEST_F(Audio, AmpTurnedOffMutesAgain) {
+  esp_codec_dev_handle_t codec = build_chain();
+  preflash::audio::set_clock_for_test(fake_.clock());
+  FakeTap tap;
+  const int id = preflash::audio::add_tap(&tap);
+  auto fs = stereo_44k();
+  ASSERT_EQ(esp_codec_dev_open(codec, &fs), ESP_CODEC_DEV_OK);
+  amp(true);
+  hear_block(codec, tap);
+  EXPECT_EQ(heard_, sent_);
+  amp(false);
+  hear_block(codec, tap);
+  EXPECT_EQ(heard_, std::vector<int16_t>(sent_.size(), 0));
+  preflash::audio::remove_tap(id);
+}
+
+TEST_F(Audio, AMutedWriteStillCountsAndPaces) {
+  esp_codec_dev_handle_t codec = build_chain();
+  preflash::audio::set_clock_for_test(fake_.clock());
+  auto fs = stereo_44k();
+  ASSERT_EQ(esp_codec_dev_open(codec, &fs), ESP_CODEC_DEV_OK);
+  std::vector<int16_t> pcm(441 * 2, 1000);
+  const size_t before = preflash::audio_samples_written();
+  const auto start = fake_.now;
+  for (int i = 0; i < 100; ++i)  // 1 s of sound
+    ASSERT_EQ(esp_codec_dev_write(codec, pcm.data(), static_cast<int>(pcm.size() * 2)),
+              ESP_CODEC_DEV_OK);
+  EXPECT_EQ(preflash::audio_samples_written() - before, 44100u);
+  EXPECT_EQ(fake_.now - start, std::chrono::seconds(1) - kPlayAhead);
+}
+
+TEST_F(Audio, AnAmpPinLeftAsAnInputStaysMuted) {
+  esp_codec_dev_handle_t codec = build_chain();
+  preflash::audio::set_clock_for_test(fake_.clock());
+  FakeTap tap;
+  const int id = preflash::audio::add_tap(&tap);
+  auto fs = stereo_44k();
+  ASSERT_EQ(esp_codec_dev_open(codec, &fs), ESP_CODEC_DEV_OK);
+  // The level is high, but the pin was never made an output.
+  preflash::expander_set_levels(BSP_POWER_AMP_IO, BSP_POWER_AMP_IO);
+  hear_block(codec, tap);
+  EXPECT_EQ(heard_, std::vector<int16_t>(sent_.size(), 0));
+  preflash::audio::remove_tap(id);
+}
+
+// The board loads once per process, so this runs in a process of its own, which rewrites
+// its own copy of the suite's board file to name no amp.
+TEST_F(Audio, ABoardWithNoAmpIsNeverMuted) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        const char* path = std::getenv("PREFLASH_BOARD");
+        std::ofstream(path) << R"({"name": "Test", "display": {"width": 16, "height": 8},
+                                   "i2c": [], "audio_codec": "none",
+                                   "backlight": {"pin": 4, "active_low": true}})";
+        FakeTap tap;
+        preflash::audio::add_tap(&tap);
+        auto fs = stereo_44k();
+        esp_codec_dev_handle_t codec = build_chain();
+        if (!codec) _exit(1);
+        preflash::audio::set_clock_for_test(fake_.clock());
+        if (esp_codec_dev_open(codec, &fs) != ESP_CODEC_DEV_OK) _exit(2);
+        hear_block(codec, tap);
+        _exit(heard_ == sent_ ? 0 : 3);
+      },
+      testing::ExitedWithCode(0), "");
+  GTEST_FLAG_SET(death_test_style, "fast");
+}
+
+TEST_F(Audio, TheBspHelperStillSounds) {
+  esp_codec_dev_handle_t codec = bsp_audio_codec_speaker_init();
+  speaker_ = codec;
+  preflash::audio::set_clock_for_test(fake_.clock());
+  FakeTap tap;
+  const int id = preflash::audio::add_tap(&tap);
+  auto fs = stereo_44k();
+  ASSERT_EQ(esp_codec_dev_open(codec, &fs), ESP_CODEC_DEV_OK);
+  hear_block(codec, tap);
+  EXPECT_EQ(heard_, sent_);
   preflash::audio::remove_tap(id);
 }
 

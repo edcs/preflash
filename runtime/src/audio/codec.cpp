@@ -5,6 +5,7 @@
 #include <cstring>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -13,6 +14,8 @@
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "preflash/audio.h"
+#include "preflash/board.h"
+#include "preflash/bus.h"
 #include "preflash/fail.h"
 
 namespace preflash {
@@ -78,6 +81,16 @@ bool wait_for_room(audio::Sink* sink, const std::atomic<int>& closers) {
     if (std::chrono::steady_clock::now() - progress > kStallLimit) return false;
   }
   return true;
+}
+
+// The amp is on when the board's pin is an output driven high. A board with no amp pin
+// has nothing to switch, so its speaker is never muted. Read once per write.
+bool amp_on() {
+  const std::optional<int> bit = board().power_amp_bit;
+  if (!bit) return true;
+  const ExpanderPins pins = expander_pins();
+  const uint32_t mask = 1u << *bit;
+  return (pins.outputs & mask) && (pins.levels & mask);
 }
 
 }  // namespace
@@ -299,6 +312,8 @@ int esp_codec_dev_write(esp_codec_dev_handle_t codec, void* data, int len) {
     std::memcpy(scaled.data(), data, static_cast<size_t>(len));
     if (s.volume != 100)
       for (int16_t& v : scaled) v = static_cast<int16_t>(v * s.volume / 100);
+    // With the amp off the speaker makes no sound, but the write still takes its time.
+    if (!preflash::amp_on()) std::fill(scaled.begin(), scaled.end(), static_cast<int16_t>(0));
     for (auto& t : preflash::g_taps) t.second->samples(scaled.data(), frames);
     if (sinking) {
       // The room check only sees what is already queued, so one long write is fed in
