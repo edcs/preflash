@@ -329,16 +329,19 @@ TEST(Trace, NvsShowsSetsAndCommitsWithoutTheValues) {
 }
 
 TEST(Trace, OfflineHttpIsAnInjectedRow) {
+  preflash::net_set_address_for_test(true);
   preflash::net_set_online(false);
   Heard heard;
   esp_http_client_config_t config = {};
-  config.url = "https://example.invalid/path";
+  // A public address, so the route rule blocks it before any name lookup could fail.
+  config.url = "https://203.0.113.1/path";
   esp_http_client_handle_t client = esp_http_client_init(&config);
   EXPECT_NE(esp_http_client_perform(client), ESP_OK);
   esp_http_client_cleanup(client);
   preflash::net_set_online(true);
+  preflash::net_set_address_for_test(false);
   const Record r = heard.wait_for(Stream::Net, "GET");
   EXPECT_STREQ(r.subject, "http");
-  EXPECT_STREQ(r.data, "https://example.invalid/path offline (injected)");
+  EXPECT_STREQ(r.data, "https://203.0.113.1/path offline (injected)");
   EXPECT_TRUE(r.injected);
 }

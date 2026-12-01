@@ -5,9 +5,12 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_console.h"
+#include "esp_event.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
@@ -211,9 +214,40 @@ int spawn_command(int, char**) {
   return 0;
 }
 
-int fetch_command(int, char**) {
+void on_wifi_event(void*, esp_event_base_t base, int32_t id, void*) {
+  if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+    esp_wifi_connect();
+  } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    ESP_LOGI("wifi", "got ip");
+  }
+}
+
+// Joins the simulated network, as firmware does at boot. Later calls do nothing.
+int wifi_command(int, char**) {
+  static bool started = false;
+  if (started) return 0;
+  started = true;
+  ESP_ERROR_CHECK(esp_netif_init());
+  ESP_ERROR_CHECK(esp_event_loop_create_default());
+  esp_netif_create_default_wifi_sta();
+  wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+  ESP_ERROR_CHECK(esp_wifi_init(&init));
+  ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, nullptr));
+  ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi_event, nullptr));
+  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+  wifi_config_t config = {};
+  std::snprintf(reinterpret_cast<char*>(config.sta.ssid), sizeof config.sta.ssid, "%s",
+                "Preflash Fake Home");
+  std::snprintf(reinterpret_cast<char*>(config.sta.password), sizeof config.sta.password, "%s",
+                "fixture-password");
+  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+  ESP_ERROR_CHECK(esp_wifi_start());
+  return 0;
+}
+
+int fetch_command(int argc, char** argv) {
   esp_http_client_config_t config = {};
-  config.url = "http://127.0.0.1:9/nothing";
+  config.url = argc > 1 ? argv[1] : "http://127.0.0.1:9/nothing";
   esp_http_client_handle_t client = esp_http_client_init(&config);
   const esp_err_t err = esp_http_client_perform(client);
   esp_http_client_cleanup(client);
@@ -250,6 +284,7 @@ void start_console() {
   add_command("save", save_command);
   add_command("pin", pin_command);
   add_command("spawn", spawn_command);
+  add_command("wifi", wifi_command);
   add_command("fetch", fetch_command);
   esp_console_repl_config_t config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
   esp_console_dev_usb_serial_jtag_config_t device = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
