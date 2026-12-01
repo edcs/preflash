@@ -437,6 +437,9 @@ void wifi_set_in_range(bool in_range) {
   bool had_ip;
   {
     std::lock_guard<std::mutex> lock(r.mutex);
+    // Only going out of range drops the link. The panel applies every setting again on any
+    // change, and that mustn't cut short a join already searching out of range.
+    if (r.in_range == in_range) return;
     r.in_range = in_range;
     if (in_range || !r.started || r.link == Link::Down) return;
     had_ip = r.link == Link::Up;

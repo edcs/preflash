@@ -14,10 +14,11 @@ const char* wifi_state();
 // failure handling can be seen. An attempt already under way finishes as it began.
 void wifi_force_join_failure(bool on);
 
-// Out of range drops a link that's up or joining, with WIFI_REASON_NO_AP_FOUND and the
+// Going out of range drops a link that's up or joining, with WIFI_REASON_NO_AP_FOUND and the
 // address lost, and every join until it's back in range fails after 3 seconds with the
-// same reason, as the device gives up searching. Coming back in range does nothing more:
-// the firmware rejoins when it chooses to.
+// same reason, as the device gives up searching. Setting the value it already has does
+// nothing, and coming back in range does nothing more: the firmware rejoins when it
+// chooses to.
 void wifi_set_in_range(bool in_range);
 
 // Online is the default. Offline, HTTP fails to connect and time never syncs, as with
@@ -39,8 +40,11 @@ Route route_to(const sockaddr* address);
 
 // One listener each, called after a change and outside the radio's and the interface's
 // locks, so they may read the network's state. Calls come in the order the changes
-// happened, one at a time. A listener mustn't set a listener or change what it hears
-// about. An empty function removes it.
+// happened, one at a time. An empty function removes it.
+// A listener may run while the hardware panel's lock is held (a panel change applies the
+// Wi-Fi and internet settings), and while the listeners' own lock is. So it mustn't call
+// hardware::*, esp_wifi_*, net_set_online, net_set_address_for_test or the listener
+// setters, nor wait on another thread that might.
 void set_link_listener(std::function<void(bool up)> listener);
 void set_online_listener(std::function<void(bool online)> listener);
 
