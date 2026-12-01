@@ -18,9 +18,14 @@ FetchContent_Declare(lvgl
     URL https://github.com/lvgl/lvgl/archive/refs/tags/v9.3.0.tar.gz
     URL_HASH SHA256=4933becfd3603b29158a5d04138139582836ef2bc17beb6c39dccda9cb0d32e7
     SOURCE_SUBDIR no-cmake-build)
+# The 9.2 sources, for the integration test that builds a project on them. Nothing builds them here.
+FetchContent_Declare(lvgl92
+    URL https://github.com/lvgl/lvgl/archive/refs/tags/v9.2.2.tar.gz
+    URL_HASH SHA256=129b4e00e06639fa79d7e8a6cab3c1ecce2445b1a246652ccd34f22e7b17ad6f
+    SOURCE_SUBDIR no-cmake-build)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(googletest json lvgl)
+FetchContent_MakeAvailable(googletest json lvgl lvgl92)
 
 file(GLOB_RECURSE LVGL_SOURCES CONFIGURE_DEPENDS ${lvgl_SOURCE_DIR}/src/*.c)
 add_library(lvgl STATIC ${LVGL_SOURCES})

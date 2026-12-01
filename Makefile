@@ -29,6 +29,7 @@ test: bash
 	tests/integration/tui.sh
 	tests/integration/web.sh
 	tests/integration/demo.sh
+	tests/integration/stream.sh
 	tests/integration/snoozel.sh
 	tests/integration/nyx.sh
 
