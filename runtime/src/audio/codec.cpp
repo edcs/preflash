@@ -218,6 +218,8 @@ esp_codec_dev_handle_t esp_codec_dev_new(esp_codec_dev_cfg_t* codec_dev_cfg) {
   if (!codec_dev_cfg) return nullptr;
   switch (codec_dev_cfg->dev_type) {
     case ESP_CODEC_DEV_TYPE_OUT:
+      // As the real library, a device needs somewhere to send its samples.
+      if (!codec_dev_cfg->data_if) return nullptr;
       return &preflash::speaker();
     case ESP_CODEC_DEV_TYPE_IN:
       preflash_unsupported("esp_codec_dev_new",

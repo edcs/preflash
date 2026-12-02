@@ -24,6 +24,18 @@ std::mutex& lock() {
   return *m;
 }
 
+// Which directions of each port have a channel, as the driver keeps them: one TX and one
+// RX per port. Guarded by lock().
+bool g_taken[2][2] = {};
+
+bool& taken(i2s_port_t port, i2s_dir_t dir) {
+  return g_taken[port][dir == I2S_DIR_TX ? 0 : 1];
+}
+
+bool port_free(i2s_port_t port, bool tx, bool rx) {
+  return !(tx && taken(port, I2S_DIR_TX)) && !(rx && taken(port, I2S_DIR_RX));
+}
+
 }  // namespace
 
 extern "C" {
@@ -33,10 +45,22 @@ esp_err_t i2s_new_channel(const i2s_chan_config_t* chan_cfg, i2s_chan_handle_t* 
   if (!chan_cfg || (!ret_tx_handle && !ret_rx_handle)) return ESP_ERR_INVALID_ARG;
   if (chan_cfg->id != I2S_NUM_0 && chan_cfg->id != I2S_NUM_1 && chan_cfg->id != I2S_NUM_AUTO)
     return ESP_ERR_INVALID_ARG;
-  const i2s_port_t port = chan_cfg->id == I2S_NUM_AUTO ? I2S_NUM_0 : chan_cfg->id;
+  const bool tx = ret_tx_handle != nullptr;
+  const bool rx = ret_rx_handle != nullptr;
+  std::lock_guard<std::mutex> hold(lock());
+  // A named port must have the asked-for directions free; AUTO takes the first that does.
+  i2s_port_t port = chan_cfg->id;
+  if (port == I2S_NUM_AUTO) port = port_free(I2S_NUM_0, tx, rx) ? I2S_NUM_0 : I2S_NUM_1;
+  if (!port_free(port, tx, rx)) return ESP_ERR_NOT_FOUND;
   // Freed by i2s_del_channel.
-  if (ret_tx_handle) *ret_tx_handle = new i2s_channel_obj_t{port, I2S_DIR_TX};
-  if (ret_rx_handle) *ret_rx_handle = new i2s_channel_obj_t{port, I2S_DIR_RX};
+  if (tx) {
+    *ret_tx_handle = new i2s_channel_obj_t{port, I2S_DIR_TX};
+    taken(port, I2S_DIR_TX) = true;
+  }
+  if (rx) {
+    *ret_rx_handle = new i2s_channel_obj_t{port, I2S_DIR_RX};
+    taken(port, I2S_DIR_RX) = true;
+  }
   return ESP_OK;
 }
 
@@ -45,6 +69,7 @@ esp_err_t i2s_del_channel(i2s_chan_handle_t handle) {
   {
     std::lock_guard<std::mutex> hold(lock());
     if (handle->state == State::kRunning) return ESP_ERR_INVALID_STATE;
+    taken(handle->port, handle->dir) = false;
   }
   delete handle;
   return ESP_OK;

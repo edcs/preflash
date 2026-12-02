@@ -697,6 +697,34 @@ TEST_F(Audio, NewChannelGivesAHandleForEachDirectionAskedFor) {
   EXPECT_EQ(i2s_new_channel(&chan_cfg, nullptr, nullptr), ESP_ERR_INVALID_ARG);
 }
 
+TEST_F(Audio, EachDirectionOfAPortTakesOneChannel) {
+  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  ASSERT_EQ(i2s_new_channel(&chan_cfg, &tx_, nullptr), ESP_OK);
+  i2s_chan_handle_t second = nullptr;
+  EXPECT_EQ(i2s_new_channel(&chan_cfg, &second, nullptr), ESP_ERR_NOT_FOUND);
+  EXPECT_EQ(second, nullptr);
+
+  i2s_chan_handle_t rx = nullptr;
+  ASSERT_EQ(i2s_new_channel(&chan_cfg, nullptr, &rx), ESP_OK) << "RX is still free";
+  EXPECT_EQ(i2s_del_channel(rx), ESP_OK);
+
+  chan_cfg.id = I2S_NUM_AUTO;
+  ASSERT_EQ(i2s_new_channel(&chan_cfg, &second, nullptr), ESP_OK) << "AUTO moves to port 1";
+  i2s_chan_handle_t third = nullptr;
+  EXPECT_EQ(i2s_new_channel(&chan_cfg, &third, nullptr), ESP_ERR_NOT_FOUND);
+  EXPECT_EQ(i2s_del_channel(second), ESP_OK);
+
+  EXPECT_EQ(i2s_del_channel(tx_), ESP_OK);
+  chan_cfg.id = I2S_NUM_0;
+  EXPECT_EQ(i2s_new_channel(&chan_cfg, &tx_, nullptr), ESP_OK) << "deleting frees the slot";
+}
+
+TEST_F(Audio, AnOutputDeviceNeedsADataInterface) {
+  esp_codec_dev_cfg_t dev_cfg = {};
+  dev_cfg.dev_type = ESP_CODEC_DEV_TYPE_OUT;
+  EXPECT_EQ(esp_codec_dev_new(&dev_cfg), nullptr);
+}
+
 TEST_F(Audio, ARunningChannelCannotBeDeleted) {
   build_chain();
   EXPECT_EQ(i2s_del_channel(tx_), ESP_ERR_INVALID_STATE);
