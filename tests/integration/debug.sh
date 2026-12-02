@@ -94,6 +94,8 @@ send pin
 wait_for_output "pin set"
 send spawn
 wait_for_output "spawned"
+send wifi
+wait_for_output "wifi: got ip"
 send fetch
 wait_for_output "fetched, err"
 wait_in_file '"op":"commit"' "$trace_log"
@@ -173,11 +175,17 @@ wait_for_output "rtc err 259 stopped 0"
 wait_in_file '"detail":"NACK (injected)"' "$trace_log"
 pf hardware i2c healthy --project "$project" > /dev/null
 
-# Offline HTTP is a failure of the same kind.
+# Offline HTTP is a failure of the same kind, but only for an address outside the LAN.
 pf hardware internet offline --project "$project" > /dev/null
-send fetch
+send "fetch http://203.0.113.1:9/nothing"
 wait_in_file 'offline (injected)' "$trace_log"
 pf hardware internet real --project "$project" > /dev/null
+
+# With Wi-Fi off there's no address, so a request never leaves.
+pf hardware wifi off --project "$project" > /dev/null
+send fetch
+wait_in_file 'no Wi-Fi (injected)' "$trace_log"
+pf hardware wifi mac --project "$project" > /dev/null
 
 # A flat cell waits for the boot, which the restart here is, and the trace comes back with it.
 output="$(pf hardware rtc flat --project "$project")"

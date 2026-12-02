@@ -9,6 +9,10 @@
 #include <utility>
 #include <vector>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -80,6 +84,10 @@ esp_err_t map_error(CURLcode code) {
 
 }  // namespace
 
+namespace {
+curl_socket_t open_socket(void* userdata, curlsocktype purpose, curl_sockaddr* address);
+}
+
 struct esp_http_client {
   esp_http_client_config_t config{};
   std::string url;
@@ -111,6 +119,9 @@ struct esp_http_client {
   std::string body;
   size_t body_read = 0;  // the part of body already handed out
   int64_t total_read = 0;
+  sockaddr_storage peer{};       // where the latest connection went, for the route rule
+  bool has_peer = false;
+  bool blocked_offline = false;  // the route rule refused a connection while offline
   bool announced = false;  // the connected event has been sent
   int last_errno = 0;      // kept from the transfer, which is gone by the time it's asked for
 
@@ -226,6 +237,10 @@ struct esp_http_client {
       stop();
       return false;
     }
+    blocked_offline = false;
+    has_peer = false;
+    curl_easy_setopt(easy, CURLOPT_OPENSOCKETFUNCTION, &open_socket);
+    curl_easy_setopt(easy, CURLOPT_OPENSOCKETDATA, this);
     curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
     curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, error_text);
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, &esp_http_client::on_header);
@@ -316,6 +331,14 @@ struct esp_http_client {
     curl_multi_poll(multi, nullptr, 0, paused ? 5 : 100, &fds);
   }
 
+  // Whether the connection in use may still carry traffic: not without an address, and
+  // not to a public peer once the internet is offline. A LAN peer stays reachable.
+  bool route_open() const {
+    if (!preflash::net_has_address()) return false;
+    return !has_peer ||
+           preflash::route_to(reinterpret_cast<const sockaddr*>(&peer)) == preflash::Route::Open;
+  }
+
   void note_failure() {
     if (result == CURLE_OK) return;
     // The curl text names the cause, such as an untrusted certificate or a refused connection.
@@ -324,6 +347,31 @@ struct esp_http_client {
 };
 
 namespace {
+
+// Called for every connection curl makes, redirects included. The address curl chose
+// decides whether the simulated network lets it through, as a router would.
+curl_socket_t open_socket(void* userdata, curlsocktype purpose, curl_sockaddr* address) {
+  auto* client = static_cast<esp_http_client*>(userdata);
+  if (purpose == CURLSOCKTYPE_IPCXN && address) {
+    sockaddr_storage copy{};
+    const size_t length = std::min<size_t>(address->addrlen, sizeof copy);
+    std::memcpy(&copy, &address->addr, length);
+    // Only a whole sockaddr of the family it claims is asked about; anything else
+    // (a Unix socket, say) isn't network traffic.
+    const bool whole = (address->family == AF_INET && length >= sizeof(sockaddr_in)) ||
+                       (address->family == AF_INET6 && length >= sizeof(sockaddr_in6));
+    if (whole) {
+      client->peer = copy;
+      client->has_peer = true;
+    }
+    if (whole && preflash::route_to(reinterpret_cast<sockaddr*>(&copy)) ==
+                     preflash::Route::Offline) {
+      client->blocked_offline = true;
+      return CURL_SOCKET_BAD;
+    }
+  }
+  return socket(address->family, address->socktype, address->protocol);
+}
 
 void trace_request(const esp_http_client& client, const std::string& outcome, bool injected = false) {
   if (!preflash::trace::on()) return;
@@ -373,20 +421,25 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t* co
 esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
   if (!client) return ESP_ERR_INVALID_ARG;
   if (client->easy) esp_http_client_close(client);
-  if (!preflash::net_online()) {
-    ESP_LOGW(kTag, "no route: the simulated network is offline");
-    trace_request(*client, "offline (injected)", true);
+  if (!preflash::net_has_address()) {
+    ESP_LOGW(kTag, "no route: Wi-Fi isn't connected");
+    trace_request(*client, "no Wi-Fi (injected)", true);
     client->emit(HTTP_EVENT_ERROR);
     return ESP_ERR_HTTP_CONNECT;
   }
   if (!client->start(false)) return ESP_ERR_NO_MEM;
   while (!client->done) client->pump();
   const CURLcode result = client->result;
-  client->note_failure();
+  if (!client->blocked_offline) client->note_failure();
   const int status = client->status;
   const int64_t length = client->content_length;
   const std::vector<std::pair<std::string, std::string>> headers = client->reply_headers;
-  trace_request(*client, result == CURLE_OK ? std::to_string(status) : "failed");
+  const bool offline = client->blocked_offline;
+  if (offline) ESP_LOGW(kTag, "no route: the simulated network is offline");
+  trace_request(*client, result == CURLE_OK ? std::to_string(status)
+                         : offline          ? "offline (injected)"
+                                            : "failed",
+                offline);
   client->stop();
   // The reply stays readable after the transfer, as with the device's client.
   client->status = status;
@@ -501,9 +554,9 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len) {
                          "sending a streamed body isn't simulated; use esp_http_client_set_post_field");
   }
   if (client->easy) esp_http_client_close(client);
-  if (!preflash::net_online()) {
-    ESP_LOGW(kTag, "no route: the simulated network is offline");
-    trace_request(*client, "offline (injected)", true);
+  if (!preflash::net_has_address()) {
+    ESP_LOGW(kTag, "no route: Wi-Fi isn't connected");
+    trace_request(*client, "no Wi-Fi (injected)", true);
     return ESP_ERR_HTTP_CONNECT;
   }
   if (!client->start(true)) return ESP_ERR_NO_MEM;
@@ -512,8 +565,10 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len) {
   while (!client->headers_done && !client->done) client->pump();
   if (!client->headers_done) {
     const CURLcode result = client->result;
-    client->note_failure();
-    trace_request(*client, "failed");
+    const bool offline = client->blocked_offline;
+    if (offline) ESP_LOGW(kTag, "no route: the simulated network is offline");
+    else client->note_failure();
+    trace_request(*client, offline ? "offline (injected)" : "failed", offline);
     client->stop();
     return result == CURLE_OK ? ESP_ERR_HTTP_FETCH_HEADER : map_error(result);
   }
@@ -537,7 +592,7 @@ int esp_http_client_read(esp_http_client_handle_t client, char* buffer, int len)
   if (!client || !buffer || len < 0) return -1;
   if (!client->easy) return -1;
   while (client->body.size() == client->body_read && !client->done) {
-    if (!preflash::net_online()) return -1;
+    if (!client->route_open()) return -1;
     client->pump();
   }
   const size_t available = client->body.size() - client->body_read;
@@ -604,3 +659,15 @@ esp_err_t esp_http_client_cleanup(esp_http_client_handle_t client) {
 }
 
 }  // extern "C"
+
+namespace preflash {
+
+void http_set_peer_for_test(esp_http_client_handle_t client, const char* address) {
+  sockaddr_in peer{};
+  peer.sin_family = AF_INET;
+  inet_pton(AF_INET, address, &peer.sin_addr);
+  std::memcpy(&client->peer, &peer, sizeof peer);
+  client->has_peer = true;
+}
+
+}  // namespace preflash

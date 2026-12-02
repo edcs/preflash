@@ -31,6 +31,7 @@
 #include "mbedtls/base64.h"
 #include "preflash/trace.h"
 #include "preflash/net.h"
+#include "stepped_clock.h"
 
 namespace {
 
@@ -111,6 +112,16 @@ class Wifi : public testing::Test {
     esp_netif_destroy(netif_);
     esp_event_loop_delete_default();
     preflash::wifi_force_join_failure(false);
+    preflash::wifi_set_in_range(true);
+    preflash::set_link_listener(nullptr);
+    preflash::wifi::set_clock_for_test({});
+  }
+
+  bool has(esp_event_base_t base, int32_t id) {
+    for (const Seen& s : log_.snapshot()) {
+      if (s.base == base && s.id == id) return true;
+    }
+    return false;
   }
 
   bool wait_for_count(esp_event_base_t base, int32_t id, size_t count) {
@@ -136,6 +147,7 @@ class Wifi : public testing::Test {
 
   EventLog log_;
   esp_netif_t* netif_ = nullptr;
+  SteppedClock clock_;
 };
 
 }  // namespace
@@ -305,6 +317,123 @@ TEST_F(Wifi, ConnectRefusedWhileScanning) {
   EXPECT_EQ(esp_wifi_connect(), ESP_OK);
 }
 
+TEST_F(Wifi, OutOfRangeDropsTheLinkWithNoApFound) {
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_GOT_IP));
+  EXPECT_TRUE(preflash::net_has_address());
+  preflash::wifi_set_in_range(false);
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+  EXPECT_EQ(gone.reason, 201);
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_LOST_IP));
+  EXPECT_FALSE(preflash::net_has_address());
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+}
+
+TEST_F(Wifi, OutOfRangeDropsAJoinUnderWay) {
+  preflash::wifi::set_clock_for_test(clock_.clock());
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  preflash::wifi_set_in_range(false);  // before the join's 150 ms are up
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  clock_.advance(1s);
+  std::this_thread::sleep_for(100ms);
+  EXPECT_FALSE(has(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED)) << "the lapsed join still connected";
+  EXPECT_FALSE(has(IP_EVENT, IP_EVENT_STA_GOT_IP));
+}
+
+TEST_F(Wifi, JoinsFailSlowlyWhileOutOfRange) {
+  preflash::wifi::set_clock_for_test(clock_.clock());
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  preflash::wifi_set_in_range(false);
+  join("Preflash Fake Home");
+  clock_.advance(2500ms);
+  std::this_thread::sleep_for(100ms);  // time for the radio to act, were it due
+  EXPECT_STREQ(preflash::wifi_state(), "connecting");
+  EXPECT_FALSE(has(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED)) << "gave up before 2.5 s";
+  clock_.advance(500ms);
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  EXPECT_FALSE(has(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED));
+}
+
+TEST_F(Wifi, AJoinThatBeganOutOfRangeStillFails) {
+  preflash::wifi::set_clock_for_test(clock_.clock());
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  preflash::wifi_set_in_range(false);
+  join("Preflash Fake Home");
+  preflash::wifi_set_in_range(true);
+  clock_.advance(3s);
+  Seen gone{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &gone));
+  EXPECT_EQ(gone.reason, WIFI_REASON_NO_AP_FOUND);
+}
+
+TEST_F(Wifi, ScansFindNothingWhileOutOfRange) {
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  preflash::wifi_set_in_range(false);
+  ASSERT_EQ(esp_wifi_scan_start(nullptr, false), ESP_OK);
+  Seen done{};
+  ASSERT_TRUE(log_.wait_for(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, &done));
+  EXPECT_EQ(done.number, 0u);
+}
+
+TEST_F(Wifi, BackInRangeLetsTheFirmwareRejoin) {
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_GOT_IP));
+  preflash::wifi_set_in_range(false);
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_LOST_IP));
+  const size_t before = log_.snapshot().size();
+  preflash::wifi_set_in_range(true);
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(log_.snapshot().size(), before) << "coming back in range posted an event";
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  ASSERT_EQ(esp_wifi_connect(), ESP_OK);
+  EXPECT_TRUE(wait_for_count(IP_EVENT, IP_EVENT_STA_GOT_IP, 2));
+  EXPECT_TRUE(preflash::net_has_address());
+}
+
+TEST_F(Wifi, LinkListenerHearsDownAndUp) {
+  std::mutex mutex;
+  std::vector<std::string> heard;
+  // Reading the radio and the interface from inside shows the listener holds neither lock.
+  preflash::set_link_listener([&](bool up) {
+    const std::string row = std::string(up ? "up " : "down ") + preflash::wifi_state() +
+                            (preflash::net_has_address() ? " with address" : " no address");
+    std::lock_guard<std::mutex> lock(mutex);
+    heard.push_back(row);
+  });
+  const auto heard_now = [&] {
+    std::lock_guard<std::mutex> lock(mutex);
+    return heard;
+  };
+  const auto wait_heard = [&](size_t n) {
+    for (int tries = 0; tries < 300 && heard_now().size() < n; ++tries) std::this_thread::sleep_for(10ms);
+    return heard_now();
+  };
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  join("Preflash Fake Home");
+  ASSERT_TRUE(log_.wait_for(IP_EVENT, IP_EVENT_STA_GOT_IP));
+  EXPECT_EQ(wait_heard(1), (std::vector<std::string>{"up connected with address"}));
+  ASSERT_EQ(esp_wifi_disconnect(), ESP_OK);
+  EXPECT_EQ(wait_heard(2),
+            (std::vector<std::string>{"up connected with address", "down disconnected no address"}));
+  ASSERT_EQ(esp_wifi_connect(), ESP_OK);
+  ASSERT_TRUE(wait_for_count(IP_EVENT, IP_EVENT_STA_GOT_IP, 2));
+  preflash::wifi_set_in_range(false);
+  EXPECT_EQ(wait_heard(4), (std::vector<std::string>{"up connected with address", "down disconnected no address",
+                                                     "up connected with address",
+                                                     "down disconnected no address"}));
+}
+
 TEST(Events, HandlersRunInPostOrderAndUnregister) {
   ASSERT_EQ(esp_event_loop_create_default(), ESP_OK);
   EXPECT_EQ(esp_event_loop_create_default(), ESP_ERR_INVALID_STATE);
@@ -386,9 +515,22 @@ bool wait_sync(std::chrono::milliseconds limit) {
   return false;
 }
 
+// Syncing needs Wi-Fi joined, which these tests grant unless they say otherwise.
+class Sntp : public testing::Test {
+ protected:
+  void SetUp() override {
+    preflash::net_set_online(true);
+    preflash::net_set_address_for_test(true);
+  }
+  void TearDown() override {
+    preflash::net_set_address_for_test(false);
+    preflash::net_set_online(true);
+  }
+};
+
 }  // namespace
 
-TEST(Sntp, SyncsFromTheMacClock) {
+TEST_F(Sntp, SyncsFromTheMacClock) {
   g_hits.count = 0;
   g_hits.seconds = 0;
   sntp_set_time_sync_notification_cb(on_sync);
@@ -422,7 +564,7 @@ TEST(Sntp, SyncsFromTheMacClock) {
   sntp_set_time_sync_notification_cb(nullptr);
 }
 
-TEST(Sntp, ACallbackMayStopTheService) {
+TEST_F(Sntp, ACallbackMayStopTheService) {
   static std::atomic<bool> stopped{false};
   stopped = false;
   sntp_set_time_sync_notification_cb([](struct timeval*) {
@@ -439,7 +581,17 @@ TEST(Sntp, ACallbackMayStopTheService) {
   esp_sntp_stop();
 }
 
-TEST(Sntp, OfflineNeverSyncsUntilOnline) {
+TEST_F(Sntp, NoWifiNeverSyncsUntilAnAddress) {
+  preflash::net_set_online(true);
+  preflash::net_set_address_for_test(false);
+  esp_sntp_init();
+  EXPECT_FALSE(wait_sync(400ms));
+  preflash::net_set_address_for_test(true);
+  EXPECT_TRUE(wait_sync(3s));
+  esp_sntp_stop();
+}
+
+TEST_F(Sntp, OfflineNeverSyncsUntilOnline) {
   preflash::net_set_online(false);
   esp_sntp_init();
   EXPECT_FALSE(wait_sync(400ms));
@@ -476,6 +628,7 @@ class LocalServer {
     return "http://127.0.0.1:" + std::to_string(port_) + path;
   }
   int port() const { return port_; }
+  void release() { release_ = true; }
   std::string last_request() {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_request_;
@@ -505,6 +658,14 @@ class LocalServer {
         const std::string body(300000, 'x');
         reply = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) +
                 "\r\nConnection: close\r\n\r\n" + body;
+      } else if (request.rfind("GET /stall", 0) == 0) {
+        // Five bytes now and five once the test lets go, so a read can land between.
+        const std::string head =
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello";
+        send(client, head.data(), head.size(), 0);
+        for (int i = 0; i < 300 && !release_.load(); ++i)
+          std::this_thread::sleep_for(10ms);
+        reply = "world";
       } else if (request.rfind("GET /missing", 0) == 0) {
         reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
       } else if (request.rfind("GET /chunked", 0) == 0) {
@@ -531,6 +692,7 @@ class LocalServer {
   int fd_ = -1;
   int port_ = 0;
   std::atomic<bool> stop_{false};
+  std::atomic<bool> release_{false};
   std::thread thread_;
   std::mutex mutex_;
   std::string last_request_;
@@ -572,7 +734,20 @@ Reply get(const std::string& url, bool* got_header = nullptr) {
 
 }  // namespace
 
-TEST(Http, GetsFromALocalServer) {
+// The firmware has joined Wi-Fi in every test but the ones that say otherwise.
+class Http : public testing::Test {
+ protected:
+  void SetUp() override {
+    preflash::net_set_online(true);
+    preflash::net_set_address_for_test(true);
+  }
+  void TearDown() override {
+    preflash::net_set_address_for_test(false);
+    preflash::net_set_online(true);
+  }
+};
+
+TEST_F(Http, GetsFromALocalServer) {
   LocalServer server;
   bool header_seen = false;
   const Reply reply = get(server.url("/hello"), &header_seen);
@@ -584,7 +759,7 @@ TEST(Http, GetsFromALocalServer) {
   EXPECT_NE(server.last_request().find("User-Agent: preflash-test"), std::string::npos);
 }
 
-TEST(Http, ReportsStatusAndFollowsRedirects) {
+TEST_F(Http, ReportsStatusAndFollowsRedirects) {
   LocalServer server;
   EXPECT_EQ(get(server.url("/missing")).status, 404);
   const Reply moved = get(server.url("/moved"));
@@ -592,7 +767,7 @@ TEST(Http, ReportsStatusAndFollowsRedirects) {
   EXPECT_EQ(moved.body, "hello from the test server");
 }
 
-TEST(Http, ReadsABodyLargerThanOneBufferAndPerformStreamsToTheHandler) {
+TEST_F(Http, ReadsABodyLargerThanOneBufferAndPerformStreamsToTheHandler) {
   LocalServer server;
   EXPECT_EQ(get(server.url("/big")).body.size(), 300000u);
 
@@ -614,7 +789,7 @@ TEST(Http, ReadsABodyLargerThanOneBufferAndPerformStreamsToTheHandler) {
   esp_http_client_cleanup(client);
 }
 
-TEST(Http, StreamedReadsDispatchDataEventsAndCompleteWithoutDraining) {
+TEST_F(Http, StreamedReadsDispatchDataEventsAndCompleteWithoutDraining) {
   LocalServer server;
   std::string collected;
   esp_http_client_config_t cfg = {};
@@ -642,7 +817,7 @@ TEST(Http, StreamedReadsDispatchDataEventsAndCompleteWithoutDraining) {
   esp_http_client_cleanup(client);
 }
 
-TEST(Http, NegativePostFieldLengthIsRefused) {
+TEST_F(Http, NegativePostFieldLengthIsRefused) {
   esp_http_client_config_t cfg = {};
   cfg.url = "http://127.0.0.1:1/";
   esp_http_client_handle_t client = esp_http_client_init(&cfg);
@@ -650,7 +825,7 @@ TEST(Http, NegativePostFieldLengthIsRefused) {
   esp_http_client_cleanup(client);
 }
 
-TEST(Http, ChunkedIsRecognisedInAnyCase) {
+TEST_F(Http, ChunkedIsRecognisedInAnyCase) {
   LocalServer server;
   esp_http_client_config_t cfg = {};
   const std::string url = server.url("/chunked");
@@ -662,7 +837,7 @@ TEST(Http, ChunkedIsRecognisedInAnyCase) {
   esp_http_client_cleanup(client);
 }
 
-TEST(Http, EventsSeeTheUserDataSetAfterInit) {
+TEST_F(Http, EventsSeeTheUserDataSetAfterInit) {
   LocalServer server;
   std::string first, second;
   esp_http_client_config_t cfg = {};
@@ -683,7 +858,7 @@ TEST(Http, EventsSeeTheUserDataSetAfterInit) {
   esp_http_client_cleanup(client);
 }
 
-TEST(Http, PerformKeepsTheErrnoOfAFailedConnection) {
+TEST_F(Http, PerformKeepsTheErrnoOfAFailedConnection) {
   int port;
   {
     LocalServer server;
@@ -698,7 +873,7 @@ TEST(Http, PerformKeepsTheErrnoOfAFailedConnection) {
   esp_http_client_cleanup(client);
 }
 
-TEST(Http, GetHeaderFindsRequestHeadersFirst) {
+TEST_F(Http, GetHeaderFindsRequestHeadersFirst) {
   LocalServer server;
   esp_http_client_config_t cfg = {};
   const std::string url = server.url("/hello");
@@ -717,22 +892,114 @@ TEST(Http, GetHeaderFindsRequestHeadersFirst) {
   esp_http_client_cleanup(client);
 }
 
-TEST(Http, OfflineFails) {
-  LocalServer server;
+TEST_F(Http, OfflineFails) {
+  // A public address (TEST-NET-3) that nothing would answer: the block must come
+  // at once, not from a timeout.
   preflash::net_set_online(false);
-  const Reply reply = get(server.url("/hello"));
+  std::mutex mutex;
+  std::string trace;
+  const int id = preflash::trace::subscribe([&](const preflash::trace::Record& r) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (r.stream == preflash::trace::Stream::Net) trace += std::string(r.data) + "\n";
+  });
+  const Reply reply = get("http://203.0.113.1:9/");
   EXPECT_EQ(reply.open, ESP_ERR_HTTP_CONNECT);
+  esp_http_client_config_t cfg = {};
+  cfg.url = "http://203.0.113.1:9/";
+  esp_http_client_handle_t client = esp_http_client_init(&cfg);
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(esp_http_client_perform(client), ESP_ERR_HTTP_CONNECT);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+  esp_http_client_cleanup(client);
+  // The trace thread is asynchronous, so give it a moment to deliver.
+  for (int tries = 0; tries < 200; ++tries) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (trace.find("offline (injected)") != std::string::npos) break;
+    }
+    std::this_thread::sleep_for(5ms);
+  }
+  preflash::trace::unsubscribe(id);
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    EXPECT_NE(trace.find("offline (injected)"), std::string::npos) << trace;
+  }
+  preflash::net_set_online(true);
+  LocalServer server;
+  EXPECT_EQ(get(server.url("/hello")).status, 200);
+}
+
+TEST_F(Http, NoWifiFailsWithoutTouchingTheNetwork) {
+  LocalServer server;
+  preflash::net_set_address_for_test(false);
+  EXPECT_EQ(get(server.url("/hello")).open, ESP_ERR_HTTP_CONNECT);
   esp_http_client_config_t cfg = {};
   const std::string url = server.url("/hello");
   cfg.url = url.c_str();
   esp_http_client_handle_t client = esp_http_client_init(&cfg);
   EXPECT_EQ(esp_http_client_perform(client), ESP_ERR_HTTP_CONNECT);
   esp_http_client_cleanup(client);
-  preflash::net_set_online(true);
+  EXPECT_EQ(server.last_request(), "");  // nothing ever connected
+  preflash::net_set_address_for_test(true);
   EXPECT_EQ(get(server.url("/hello")).status, 200);
 }
 
-TEST(Http, RefusedConnectionFailsToOpen) {
+TEST_F(Http, OfflineStillReachesALocalServer) {
+  LocalServer server;
+  preflash::net_set_online(false);
+  const Reply reply = get(server.url("/hello"));
+  EXPECT_EQ(reply.open, ESP_OK);
+  EXPECT_EQ(reply.status, 200);
+}
+
+TEST_F(Http, OfflineStillReachesLocalhostByName) {
+  LocalServer server;
+  preflash::net_set_online(false);
+  const Reply reply = get("http://localhost:" + std::to_string(server.port()) + "/hello");
+  EXPECT_EQ(reply.open, ESP_OK);
+  EXPECT_EQ(reply.status, 200);
+}
+
+namespace {
+
+// Reads what a stalled stream gives: the first five bytes, then the rest once the
+// server is released. Returns the first read, then the second.
+std::pair<int, int> stalled_reads(LocalServer& server, const char* peer, bool offline_before_second) {
+  esp_http_client_config_t cfg = {};
+  const std::string url = server.url("/stall");
+  cfg.url = url.c_str();
+  cfg.timeout_ms = 3000;
+  esp_http_client_handle_t client = esp_http_client_init(&cfg);
+  EXPECT_EQ(esp_http_client_open(client, 0), ESP_OK);
+  esp_http_client_fetch_headers(client);
+  if (peer) preflash::http_set_peer_for_test(client, peer);
+  char buf[16];
+  const int first = esp_http_client_read(client, buf, sizeof buf);
+  if (offline_before_second) preflash::net_set_online(false);
+  server.release();
+  const int second = esp_http_client_read(client, buf, sizeof buf);
+  esp_http_client_close(client);
+  esp_http_client_cleanup(client);
+  return {first, second};
+}
+
+}  // namespace
+
+TEST_F(Http, AStreamToTheLanKeepsReadingWhenOffline) {
+  LocalServer server;
+  const auto [first, second] = stalled_reads(server, nullptr, true);
+  EXPECT_EQ(first, 5);
+  EXPECT_EQ(second, 5);
+}
+
+TEST_F(Http, AStreamToAPublicPeerStopsWhenOffline) {
+  LocalServer server;
+  const auto [first, second] = stalled_reads(server, "203.0.113.1", true);
+  EXPECT_EQ(first, 5);
+  EXPECT_EQ(second, -1);
+}
+
+TEST_F(Http, RefusedConnectionFailsToOpen) {
   int port;
   {
     LocalServer server;  // its port is closed again once it goes
@@ -742,7 +1009,7 @@ TEST(Http, RefusedConnectionFailsToOpen) {
   EXPECT_EQ(reply.open, ESP_ERR_HTTP_CONNECT);
 }
 
-TEST(Http, HttpsToAPlainServerFailsTheHandshake) {
+TEST_F(Http, HttpsToAPlainServerFailsTheHandshake) {
   LocalServer server;
   const Reply reply = get("https://127.0.0.1:" + std::to_string(server.port()) + "/");
   EXPECT_NE(reply.open, ESP_OK);

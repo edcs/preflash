@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -22,6 +23,8 @@
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "lwip/netdb.h"
+#include "lwip/sockets.h"
 
 static const char* TAG = "stream";
 
@@ -197,6 +200,121 @@ static int tone_command(int argc, char** argv) {
   return 0;
 }
 
+// The errno names the script checks. Host values differ between Linux and macOS, so the
+// log never carries the number.
+static const char* errno_name(int e) {
+  static char fallback[16];
+  switch (e) {
+    case ECONNABORTED: return "ECONNABORTED";
+    case EHOSTUNREACH: return "EHOSTUNREACH";
+    case ENETUNREACH: return "ENETUNREACH";
+    default: snprintf(fallback, sizeof fallback, "errno%d", e); return fallback;
+  }
+}
+
+static volatile bool s_stream_run;
+static bool s_stream_task_up;
+static char s_host[64];
+static char s_port[8];
+
+// One connect, as the reach command and the stream both start. Returns the socket or -1,
+// with the call that failed in *failed and the name of why in *why.
+static int open_socket(const char* host, const char* port, const char** failed, const char** why) {
+  const struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
+  struct addrinfo* list = NULL;
+  const int status = getaddrinfo(host, port, &hints, &list);
+  if (status != 0 || list == NULL) {
+    *failed = "getaddrinfo";
+    *why = status == EAI_FAIL ? "EAI_FAIL" : "EAI_other";
+    return -1;
+  }
+  const int fd = socket(list->ai_family, list->ai_socktype, 0);
+  if (fd < 0) {
+    *failed = "socket";
+    *why = errno_name(errno);
+    freeaddrinfo(list);
+    return -1;
+  }
+  if (connect(fd, list->ai_addr, list->ai_addrlen) != 0) {
+    *failed = "connect";
+    *why = errno_name(errno);
+    close(fd);
+    freeaddrinfo(list);
+    return -1;
+  }
+  freeaddrinfo(list);
+  return fd;
+}
+
+static void stream_task(void* arg) {
+  static int16_t block[TONE_BLOCK_FRAMES * 2];
+  while (s_stream_run) {
+    const char* failed = NULL;
+    const char* why = NULL;
+    const int fd = open_socket(s_host, s_port, &failed, &why);
+    if (fd < 0) {
+      ESP_LOGW(TAG, "stream: %s failed %s", failed, why);
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    const int rcvbuf = 16384;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
+    ESP_LOGI(TAG, "stream: connected");
+    size_t have = 0;
+    uint32_t total = 0;
+    TickType_t last = xTaskGetTickCount();
+    while (s_stream_run) {
+      const ssize_t got = recv(fd, (char*)block + have, sizeof block - have, 0);
+      if (got <= 0) {
+        ESP_LOGW(TAG, "stream: recv failed %s", got == 0 ? "closed" : errno_name(errno));
+        break;
+      }
+      have += (size_t)got;
+      total += (uint32_t)got;
+      if (have == sizeof block) {
+        esp_codec_dev_write(s_speaker, block, sizeof block);
+        have = 0;
+      }
+      if (xTaskGetTickCount() - last >= pdMS_TO_TICKS(1000)) {
+        last += pdMS_TO_TICKS(1000);
+        ESP_LOGI(TAG, "stream: %u bytes", (unsigned)total);
+      }
+    }
+    close(fd);
+    if (s_stream_run) vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+  s_stream_task_up = false;
+  vTaskDelete(NULL);
+}
+
+static int stream_command(int argc, char** argv) {
+  if (argc == 2 && strcmp(argv[1], "stop") == 0) {
+    s_stream_run = false;
+    return 0;
+  }
+  if (argc < 3 || s_stream_task_up) return 1;
+  snprintf(s_host, sizeof s_host, "%s", argv[1]);
+  snprintf(s_port, sizeof s_port, "%s", argv[2]);
+  s_stream_run = true;
+  s_stream_task_up = true;
+  xTaskCreatePinnedToCore(stream_task, "stream", 6144, NULL, 4, NULL, 1);
+  return 0;
+}
+
+static int reach_command(int argc, char** argv) {
+  if (argc < 3) return 1;
+  const char* failed = NULL;
+  const char* why = NULL;
+  const int fd = open_socket(argv[1], argv[2], &failed, &why);
+  if (fd < 0) {
+    ESP_LOGI(TAG, "reach: failed %s", why);
+    return 0;
+  }
+  close(fd);
+  ESP_LOGI(TAG, "reach: ok");
+  return 0;
+}
+
 static void show_screen(void) {
   bsp_display_lock(0);
   lv_obj_t* code = lv_qrcode_create(lv_screen_active());
@@ -224,6 +342,8 @@ static void start_console(void) {
   add_command("json", json_command);
   add_command("probe", probe_command);
   add_command("tone", tone_command);
+  add_command("stream", stream_command);
+  add_command("reach", reach_command);
   esp_console_repl_t* repl = NULL;
   esp_console_repl_config_t config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
   esp_console_dev_usb_serial_jtag_config_t device = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();

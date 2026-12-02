@@ -39,7 +39,7 @@ Sntp& sntp() {
   return *s;
 }
 
-// Waits out each interval, then reports a sync if the network is up. The time itself
+// Waits out each interval, then reports a sync if Wi-Fi is joined and the network is up. The time itself
 // is the computer's, which is already right, so only the status and the callback change.
 void work(uint64_t generation, milliseconds first) {
   Sntp& s = sntp();
@@ -48,7 +48,7 @@ void work(uint64_t generation, milliseconds first) {
   for (;;) {
     s.wake.wait_for(lock, wait, [&] { return s.generation != generation; });
     if (s.generation != generation) return;
-    if (!preflash::net_online()) {
+    if (!preflash::net_has_address() || !preflash::net_online()) {
       wait = milliseconds(50);  // keeps trying until a route appears
       continue;
     }

@@ -5,19 +5,24 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <thread>
 
+#include "esp_event.h"
 #include "esp_http_client.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
 #include "preflash/board.h"
 #include "preflash/bus.h"
 #include "preflash/chips.h"
 #include "preflash/hardware.h"
 #include "preflash/net.h"
 #include "preflash/trace.h"
+#include "stepped_clock.h"
 
 using nlohmann::json;
 using preflash::Axp2101;
@@ -138,7 +143,95 @@ TEST_F(Hardware, EveryBoardCanTurn) {
 TEST_F(Hardware, UnknownNamesAndValuesSaySo) {
   EXPECT_EQ(hardware::set("toaster", "on"), "no hardware called toaster");
   EXPECT_EQ(hardware::set("rtc", "soggy"), "rtc takes healthy or flat");
-  EXPECT_EQ(hardware::set("wifi", "other"), "wifi takes mac");
+  EXPECT_EQ(hardware::set("wifi", "other"), "wifi takes mac or off");
+}
+
+TEST_F(Hardware, WifiCanBeTurnedOff) {
+  const json wifi = item("wifi");
+  ASSERT_EQ(wifi["options"].size(), 2u);
+  EXPECT_EQ(wifi["options"][0]["value"], "mac");
+  EXPECT_EQ(wifi["options"][0]["label"], "the computer's connection");
+  EXPECT_EQ(wifi["options"][1]["value"], "off");
+  EXPECT_EQ(wifi["options"][1]["label"], "off: no network in range");
+  EXPECT_EQ(wifi["applies"], "now");
+
+  ASSERT_EQ(esp_event_loop_create_default(), ESP_OK);
+  ASSERT_EQ(esp_netif_init(), ESP_OK);
+  esp_netif_t* netif = esp_netif_create_default_wifi_sta();
+  wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+  ASSERT_EQ(esp_wifi_init(&cfg), ESP_OK);
+  ASSERT_EQ(esp_wifi_set_mode(WIFI_MODE_STA), ESP_OK);
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  wifi_config_t config = {};
+  std::memcpy(config.sta.ssid, "Preflash Fake Home", 18);
+  ASSERT_EQ(esp_wifi_set_config(WIFI_IF_STA, &config), ESP_OK);
+  ASSERT_EQ(esp_wifi_connect(), ESP_OK);
+  for (int tries = 0; tries < 300 && !preflash::net_has_address(); ++tries) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_TRUE(preflash::net_has_address());
+
+  EXPECT_EQ(hardware::set("wifi", "off"), "");
+  EXPECT_FALSE(preflash::net_has_address());
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+  EXPECT_EQ(hardware::set("wifi", "mac"), "");
+
+  esp_wifi_stop();
+  esp_wifi_deinit();
+  esp_netif_destroy(netif);
+  esp_event_loop_delete_default();
+}
+
+// The panel applies every setting again on any change, which mustn't cut short a join
+// that's searching for a network that isn't there.
+TEST_F(Hardware, OtherChangesLeaveASlowJoinSearching) {
+  SteppedClock clock;
+  preflash::wifi::set_clock_for_test(clock.clock());
+  ASSERT_EQ(esp_event_loop_create_default(), ESP_OK);
+  ASSERT_EQ(esp_netif_init(), ESP_OK);
+  esp_netif_t* netif = esp_netif_create_default_wifi_sta();
+  std::atomic<int> reason{-1};
+  esp_event_handler_instance_t handler = nullptr;
+  ASSERT_EQ(esp_event_handler_instance_register(
+                WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+                [](void* seen, esp_event_base_t, int32_t, void* data) {
+                  static_cast<std::atomic<int>*>(seen)->store(
+                      static_cast<wifi_event_sta_disconnected_t*>(data)->reason);
+                },
+                &reason, &handler),
+            ESP_OK);
+  wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+  ASSERT_EQ(esp_wifi_init(&cfg), ESP_OK);
+  ASSERT_EQ(esp_wifi_set_mode(WIFI_MODE_STA), ESP_OK);
+  ASSERT_EQ(esp_wifi_start(), ESP_OK);
+  wifi_config_t config = {};
+  std::memcpy(config.sta.ssid, "Preflash Fake Home", 18);
+  ASSERT_EQ(esp_wifi_set_config(WIFI_IF_STA, &config), ESP_OK);
+
+  EXPECT_EQ(hardware::set("wifi", "off"), "");
+  ASSERT_EQ(esp_wifi_connect(), ESP_OK);
+  preflash::wifi_set_in_range(false);
+  EXPECT_EQ(hardware::set("rotation", "90"), "");
+  EXPECT_EQ(hardware::set("wifi", "off"), "");
+  clock.advance(std::chrono::milliseconds(2999));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));  // time to act, were it due
+  EXPECT_STREQ(preflash::wifi_state(), "connecting");
+  EXPECT_EQ(reason.load(), -1) << "the search was cut short";
+
+  clock.advance(std::chrono::milliseconds(1));
+  for (int tries = 0; tries < 300 && reason.load() == -1; ++tries) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(reason.load(), WIFI_REASON_NO_AP_FOUND);
+  EXPECT_STREQ(preflash::wifi_state(), "disconnected");
+
+  esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, handler);
+  EXPECT_EQ(hardware::set("wifi", "mac"), "");
+  esp_wifi_stop();
+  esp_wifi_deinit();
+  esp_netif_destroy(netif);
+  esp_event_loop_delete_default();
+  preflash::wifi::set_clock_for_test({});
 }
 
 TEST_F(Hardware, RotationTurnsGravityLive) {
