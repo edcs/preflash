@@ -174,10 +174,6 @@ int preflash_lwip_socket(int domain, int type, int protocol) {
 
 int preflash_lwip_connect(int fd, const struct sockaddr* address, socklen_t length) {
   Table& t = table();
-  {
-    std::lock_guard<std::mutex> lock(t.mutex);
-    if (t.sockets.find(fd) == t.sockets.end()) return connect(fd, address, length);
-  }
   // route_to reads the whole struct of the family it claims, so a shorter one is refused
   // here; anything not IP isn't network traffic and goes through as it is.
   if (!address) return connect(fd, address, length);
@@ -191,15 +187,17 @@ int preflash_lwip_connect(int fd, const struct sockaddr* address, socklen_t leng
   sockaddr_storage peer{};
   std::memcpy(&peer, address, whole);
   // Recorded before the route is asked, so a cut that lands while this connects still
-  // reaches it.
+  // reaches it. A socket this file didn't make (from a file without lwip/sockets.h) can't
+  // be cut, but its connect still follows the route rule.
   {
     std::lock_guard<std::mutex> lock(t.mutex);
     auto it = t.sockets.find(fd);
-    if (it == t.sockets.end()) return connect(fd, address, length);
-    it->second.peer = peer;
-    it->second.has_peer = true;
-    // A socket whose last connect never got through may try again.
-    if (!it->second.connected) it->second.cut = false;
+    if (it != t.sockets.end()) {
+      it->second.peer = peer;
+      it->second.has_peer = true;
+      // A socket whose last connect never got through may try again.
+      if (!it->second.connected) it->second.cut = false;
+    }
   }
   switch (preflash::route_to(reinterpret_cast<const sockaddr*>(&peer))) {
     case preflash::Route::NoLink:
@@ -271,7 +269,8 @@ int preflash_lwip_shutdown(int fd, int how) { return shutdown(fd, how); }
 
 int preflash_lwip_getaddrinfo(const char* node, const char* service, const struct addrinfo* hints,
                               struct addrinfo** result) {
-  if (result) *result = nullptr;
+  if (!result) return EAI_FAIL;  // as lwIP
+  *result = nullptr;
   // A numeric host needs no lookup, so it resolves whatever the link does, as in lwIP.
   // Connecting to it is what fails when the network is out of reach.
   unsigned char scratch[sizeof(in6_addr)];

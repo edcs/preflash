@@ -443,6 +443,22 @@ TEST_F(Sockets, AnFdClosedAroundTheWrapperAndReusedIsNotCut) {
   (close)(pair[1]);
 }
 
+TEST_F(Sockets, ASocketMadeElsewhereStillFollowsTheRouteRule) {
+  Server server(Server::Mode::Echo);
+  preflash::net_set_address_for_test(false);
+  const int fd = (socket)(AF_INET, SOCK_STREAM, 0);  // the host's own, not tracked
+  ASSERT_GE(fd, 0);
+  const sockaddr_in a = loopback(server.port());
+  errno = 0;
+  EXPECT_EQ(connect(fd, reinterpret_cast<const sockaddr*>(&a), sizeof a), -1);
+  EXPECT_EQ(errno, EHOSTUNREACH);
+  (close)(fd);
+}
+
+TEST_F(Sockets, LookupWithNowhereToPutTheResultFails) {
+  EXPECT_EQ(getaddrinfo("127.0.0.1", "80", nullptr, nullptr), EAI_FAIL);
+}
+
 TEST_F(Sockets, UntrackedFdsPassThrough) {
   int ends[2] = {-1, -1};
   ASSERT_EQ(::pipe(ends), 0);
