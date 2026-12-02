@@ -154,6 +154,14 @@ Board parse_board(const std::string& source) {
   b.audio_codec = text(root, "", "audio_codec");
   b.power_amp_bit = expander_bit(root, "", "power_amp_bit");
 
+  if (root.contains("psram_bytes")) {
+    const json& size = root["psram_bytes"];
+    if (!size.is_number_unsigned() || size.get<std::uint64_t>() == 0) {
+      bad("psram_bytes", "must be a whole number of bytes above zero");
+    }
+    b.psram_bytes = static_cast<size_t>(size.get<std::uint64_t>());
+  }
+
   if (root.contains("buttons")) {
     const json& buttons = root["buttons"];
     if (!buttons.is_array()) bad("buttons", "must be a list");

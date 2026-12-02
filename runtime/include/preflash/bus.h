@@ -30,6 +30,9 @@ class I2cBus {
   // One write, then one read if rx isn't empty, with no other task's traffic
   // between them. False if nothing answers or the device refuses.
   bool transfer(uint8_t address, std::span<const uint8_t> tx, std::span<uint8_t> rx);
+  // The address byte alone: true if a device sits there and isn't forced to NACK. Nothing
+  // reaches the device, but the trace shows it like a transfer with no data.
+  bool probe(uint8_t address);
 
  private:
   int port_;

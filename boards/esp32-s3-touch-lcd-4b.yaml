@@ -18,6 +18,8 @@ backlight:
   pin: gpio4
   active_low: true
 audio_codec: es8311
+# The N16R8 module: 16 MB flash and 8 MB octal PSRAM.
+psram_mb: 8
 power_amp: exio3
 # Buttons, in strip order, from Waveshare's ESP32-S3-Touch-LCD-4B.pdf schematic (the file
 # on the board's wiki page, dated 2025-08-07, which carries no revision mark): Key3 "PWR"

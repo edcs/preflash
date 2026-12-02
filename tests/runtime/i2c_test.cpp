@@ -1,14 +1,21 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "preflash/board.h"
 #include "preflash/bus.h"
+#include "preflash/hardware.h"
+#include "preflash/trace.h"
 
 using preflash::gpio_read;
 using preflash::gpio_write;
@@ -346,4 +353,61 @@ TEST(Gpio, ConfigRejectsAnEmptyMaskAndMissingPins) {
 TEST(Gpio, RejectsPinsTheChipDoesntHave) {
   EXPECT_EQ(gpio_set_level(static_cast<gpio_num_t>(22), 1), ESP_ERR_INVALID_ARG);
   EXPECT_EQ(gpio_set_direction(static_cast<gpio_num_t>(49), GPIO_MODE_OUTPUT), ESP_ERR_INVALID_ARG);
+}
+
+TEST(I2c, ProbeAcksADeviceAndNacksAnEmptyAddress) {
+  std::vector<uint8_t> log;
+  Attached fake(0x18, &log);
+  i2c_master_bus_handle_t bus = new_bus();
+  EXPECT_EQ(i2c_master_probe(bus, 0x18, 50), ESP_OK);
+  EXPECT_EQ(i2c_master_probe(bus, 0x7e, 50), ESP_ERR_NOT_FOUND);
+  EXPECT_TRUE(log.empty());  // a probe sends no data
+}
+
+TEST(I2c, ProbeHonoursAForcedNack) {
+  std::vector<uint8_t> log;
+  Attached fake(0x18, &log);
+  preflash::Board board{};
+  board.i2c = {{"pcf85063", 0x18, 0}};
+  preflash::hardware::load(board);
+  i2c_master_bus_handle_t bus = new_bus();
+  EXPECT_EQ(i2c_master_probe(bus, 0x18, 50), ESP_OK);
+  ASSERT_EQ(preflash::hardware::set("i2c", "pcf85063"), "");
+  EXPECT_EQ(i2c_master_probe(bus, 0x18, 50), ESP_ERR_NOT_FOUND);
+  preflash::hardware::set("i2c", "healthy");
+  EXPECT_EQ(i2c_master_probe(bus, 0x18, 50), ESP_OK);
+  preflash::hardware::load(preflash::Board{});
+}
+
+TEST(I2c, ProbeShowsInTheTrace) {
+  std::vector<uint8_t> log;
+  Attached fake(0x18, &log);
+  std::atomic<int> acked{0};
+  std::atomic<int> nacked{0};
+  const int id = preflash::trace::subscribe([&](const preflash::trace::Record& r) {
+    if (r.stream != preflash::trace::Stream::I2c) return;
+    if (r.address == 0x18 && std::string(r.data).starts_with("NACK") == false) ++acked;
+    if (r.address == 0x7e && std::string(r.data) == "NACK") ++nacked;
+  });
+  i2c_master_bus_handle_t bus = new_bus();
+  i2c_master_probe(bus, 0x18, 50);
+  i2c_master_probe(bus, 0x7e, 50);
+  for (int tries = 0; tries < 200 && (acked == 0 || nacked == 0); ++tries) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  preflash::trace::unsubscribe(id);
+  EXPECT_EQ(acked, 1);
+  EXPECT_EQ(nacked, 1);
+}
+
+TEST(I2c, ProbeRefusesABadAddress) {
+  i2c_master_bus_handle_t bus = new_bus();
+  EXPECT_EQ(i2c_master_probe(bus, 0x80, 50), ESP_ERR_INVALID_ARG);
+  EXPECT_EQ(i2c_master_probe(nullptr, 0x18, 50), ESP_ERR_INVALID_ARG);
+}
+
+TEST(I2c, RemovedDeviceHandleIsFreed) {
+  i2c_master_dev_handle_t device = new_device(0x19);
+  EXPECT_EQ(i2c_master_bus_rm_device(device), ESP_OK);
+  EXPECT_EQ(i2c_master_bus_rm_device(nullptr), ESP_ERR_INVALID_ARG);
 }

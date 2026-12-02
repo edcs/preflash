@@ -49,6 +49,15 @@ bool I2cBus::transfer(uint8_t address, std::span<const uint8_t> tx, std::span<ui
   return acked;
 }
 
+bool I2cBus::probe(uint8_t address) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const bool present = devices_.find(address) != devices_.end();
+  const bool injected = present && hardware::i2c_nacks(port_, address);
+  const bool acked = present && !injected;
+  if (trace::on()) trace::i2c(port_, address, {}, {}, acked, injected);
+  return acked;
+}
+
 I2cBus& i2c_bus(int port) {
   static std::array<I2cBus, kI2cPorts> buses = {I2cBus(0), I2cBus(1)};
   return buses.at(port);
@@ -102,10 +111,23 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus_handle,
   if (dev_config->flags.disable_ack_check)
     preflash_unsupported("i2c_master_bus_add_device", "every transfer checks its ACK");
   if (dev_config->device_address > kLargest7BitAddress) return ESP_ERR_INVALID_ARG;
-  // Lives as long as the firmware: there's no call here to remove a device.
+  // Freed by i2c_master_bus_rm_device.
   *ret_handle =
       new i2c_master_dev_t{bus_handle->port, static_cast<uint8_t>(dev_config->device_address)};
   return ESP_OK;
+}
+
+esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t handle) {
+  if (!handle) return ESP_ERR_INVALID_ARG;
+  delete handle;
+  return ESP_OK;
+}
+
+esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus_handle, uint16_t address, int) {
+  if (!bus_handle || address > kLargest7BitAddress) return ESP_ERR_INVALID_ARG;
+  return preflash::i2c_bus(bus_handle->port).probe(static_cast<uint8_t>(address))
+             ? ESP_OK
+             : ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t i2c_dev, const uint8_t* write_buffer,

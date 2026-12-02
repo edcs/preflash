@@ -10,6 +10,7 @@ bash:
 
 test: bash
 	go test ./...
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/tools/gen_lv_config_test.py
 	@if command -v node >/dev/null; then node --test tests/web/audio-worklet.test.mjs; else echo "node not found: skipping the sound buffer's tests"; fi
 	cmake -S tests/runtime -B build/tests
 	cmake --build build/tests --parallel $(JOBS)
@@ -28,6 +29,7 @@ test: bash
 	tests/integration/tui.sh
 	tests/integration/web.sh
 	tests/integration/demo.sh
+	tests/integration/stream.sh
 	tests/integration/snoozel.sh
 	tests/integration/nyx.sh
 

@@ -339,10 +339,39 @@ function(preflash_add_lvgl dir config_dir)
                          INCLUDE_DIRS "${dir}" "${dir}/src" "${dir}/..")
 endfunction()
 
+# ESP-IDF's json component, which is cJSON. ESP-IDF builds it for every project and a main
+# with no REQUIRES sees it, so it is always added; the download is cached after the first.
+function(preflash_add_json)
+  include("${PREFLASH_RUNTIME_DIR}/cache.cmake")
+  include(FetchContent)
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+    set(extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  endif()
+  # The folder named in SOURCE_SUBDIR doesn't exist, so cJSON's own build stays out of it.
+  FetchContent_Declare(preflash_cjson
+      URL https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.18.tar.gz
+      URL_HASH SHA256=3aa806844a03442c00769b83e99970be70fbef03735ff898f4811dd03b9f5ee5
+      DOWNLOAD_DIR "${preflash_cache}"
+      ${extract_timestamp}
+      SOURCE_SUBDIR no-cmake-build)
+  FetchContent_MakeAvailable(preflash_cjson)
+
+  set(COMPONENT_NAME json)
+  set(COMPONENT_DIR "${preflash_cjson_SOURCE_DIR}")
+  idf_component_register(SRCS cJSON.c cJSON_Utils.c INCLUDE_DIRS .)
+  # ESP-IDF links it as a plain archive, so a project that carries its own cJSON under
+  # another component's name keeps its copy instead of meeting duplicate symbols.
+  set_property(GLOBAL APPEND PROPERTY PREFLASH_PLAIN_ARCHIVE_LIBS "${COMPONENT_LIB}")
+endfunction()
+
 function(preflash_add_components config_dir)
   preflash_find_project_components(component_dirs)
+  set(has_json FALSE)
   foreach(dir IN LISTS component_dirs)
     get_filename_component(COMPONENT_NAME "${dir}" NAME)
+    if(COMPONENT_NAME STREQUAL "json")
+      set(has_json TRUE)
+    endif()
     set(COMPONENT_DIR "${dir}")
     if(COMPONENT_NAME STREQUAL "lvgl__lvgl")
       preflash_add_lvgl("${dir}" "${config_dir}")
@@ -350,6 +379,9 @@ function(preflash_add_components config_dir)
       add_subdirectory("${dir}" "${CMAKE_BINARY_DIR}/components/${COMPONENT_NAME}")
     endif()
   endforeach()
+  if(NOT has_json)
+    preflash_add_json()
+  endif()
 endfunction()
 
 # The version esp_app_get_description reports, found as ESP-IDF finds it: PROJECT_VER, or else
@@ -371,6 +403,7 @@ endfunction()
 function(preflash_link_app config_dir)
   get_property(includes GLOBAL PROPERTY PREFLASH_PROJECT_INCLUDES)
   get_property(libs GLOBAL PROPERTY PREFLASH_COMPONENT_LIBS)
+  get_property(plain_libs GLOBAL PROPERTY PREFLASH_PLAIN_ARCHIVE_LIBS)
   list(APPEND includes "${PREFLASH_RUNTIME_DIR}/include" "${config_dir}")
 
   set(definitions ESP_PLATFORM)
@@ -418,6 +451,9 @@ function(preflash_link_app config_dir)
       # Whole-archive, so that app_main and constructors survive. Linking the target
       # as well carries over whatever it links to itself.
       target_link_libraries(preflash_app PRIVATE ${lib})
+      if(lib IN_LIST plain_libs)
+        continue()
+      endif()
       if(APPLE)
         target_link_options(preflash_app PRIVATE "LINKER:-force_load,$<TARGET_FILE:${lib}>")
       else()

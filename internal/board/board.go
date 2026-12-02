@@ -52,6 +52,9 @@ type Board struct {
 	AudioCodec string    `yaml:"audio_codec" json:"audio_codec"`
 	// PowerAmp is the expander bit that switches the speaker amplifier, if there is one.
 	PowerAmp *int `yaml:"-" json:"power_amp_bit,omitempty"`
+	// PSRAMBytes is the size of the external RAM, if the board has any. A board file gives
+	// it in whole MiB as psram_mb.
+	PSRAMBytes *int64 `yaml:"-" json:"psram_bytes,omitempty"`
 	// Buttons are the board's hardware buttons, in strip order.
 	Buttons []Button `yaml:"-" json:"buttons,omitempty"`
 
@@ -187,6 +190,10 @@ func load(src source, path string) (Board, error) {
 	if err != nil {
 		return Board{}, fmt.Errorf("%s: %w", path, err)
 	}
+	psram, err := takePSRAM(merged)
+	if err != nil {
+		return Board{}, fmt.Errorf("%s: %w", path, err)
+	}
 	buttons, err := takeButtons(merged)
 	if err != nil {
 		return Board{}, fmt.Errorf("%s: %w", path, err)
@@ -211,6 +218,7 @@ func load(src source, path string) (Board, error) {
 		return Board{}, fmt.Errorf("%s: display.width and display.height must be positive", path)
 	}
 	b.Backlight.EnableExpander, b.PowerAmp, b.Buttons = enableBit, ampBit, buttons
+	b.PSRAMBytes = psram
 	if err := check(&b); err != nil {
 		return Board{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -312,6 +320,22 @@ func takeExpanderBit(doc map[string]any, key, field string, only bool) (*int, er
 		return nil, fmt.Errorf("%s: %q is out of range", field, text)
 	}
 	return &bit, nil
+}
+
+// takePSRAM removes psram_mb from the map and returns it in bytes. It must be a whole,
+// positive number of MiB.
+func takePSRAM(doc map[string]any) (*int64, error) {
+	value, present := doc["psram_mb"]
+	if !present {
+		return nil, nil
+	}
+	delete(doc, "psram_mb")
+	mb, ok := value.(int)
+	if !ok || mb <= 0 {
+		return nil, fmt.Errorf("psram_mb: %v is not a whole number of MiB above zero", value)
+	}
+	bytes := int64(mb) * 1024 * 1024
+	return &bytes, nil
 }
 
 // requireBacklightKeys stops a board that leaves out the backlight pin or
