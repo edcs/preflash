@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0](https://github.com/edcs/preflash/compare/v0.4.0...v0.5.0) (2026-12-02)
+
+
+### Features
+
+* build LVGL 9.2 projects with event groups, PSRAM, I2C probes and cJSON ([#71](https://github.com/edcs/preflash/issues/71)) ([9757b0a](https://github.com/edcs/preflash/commit/9757b0a8b2bbc25acf5629436f84b418bac7c8fd))
+* give firmware lwIP sockets gated by the simulated Wi-Fi ([#73](https://github.com/edcs/preflash/issues/73)) ([647b9b5](https://github.com/edcs/preflash/commit/647b9b58d7f0d1cc71f5f72266e3f40bf5e10e97))
+* let firmware build its own I2S and ES8311 chain ([#72](https://github.com/edcs/preflash/issues/72)) ([7d005b0](https://github.com/edcs/preflash/commit/7d005b0845a40180e72ff41b0608811b3fd9891c))
+
 ## [0.4.0](https://github.com/edcs/preflash/compare/v0.3.0...v0.4.0) (2026-11-26)
 
 
