@@ -1,11 +1,18 @@
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
+#include "bsp/audio.h"
 #include "bsp/esp-bsp.h"
 #include "cJSON.h"
+#include "driver/i2s_std.h"
 #include "driver/i2c_master.h"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
 #include "esp_console.h"
+#include "esp_io_expander.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -106,6 +113,90 @@ static void wifi_task(void* arg) {
   }
 }
 
+static esp_codec_dev_handle_t s_speaker;
+
+// The speaker, built by hand from an I2S channel up, as firmware that skips the board
+// package does, and opened for stereo sound at 44.1 kHz.
+static void open_speaker(void) {
+  i2s_chan_handle_t tx = NULL;
+  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  chan_cfg.auto_clear = true;
+  ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &tx, NULL));
+  i2s_std_config_t std_cfg = {
+      .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(44100),
+      .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+      .gpio_cfg =
+          {
+              .mclk = GPIO_NUM_5,
+              .bclk = GPIO_NUM_16,
+              .ws = GPIO_NUM_7,
+              .dout = GPIO_NUM_6,
+              .din = I2S_GPIO_UNUSED,
+          },
+  };
+  ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx, &std_cfg));
+  ESP_ERROR_CHECK(i2s_channel_enable(tx));
+
+  audio_codec_i2s_cfg_t i2s_cfg = {.port = I2S_NUM_0, .tx_handle = tx};
+  const audio_codec_data_if_t* data_if = audio_codec_new_i2s_data(&i2s_cfg);
+  audio_codec_i2c_cfg_t i2c_cfg = {.port = 0, .addr = ES8311_CODEC_DEFAULT_ADDR};
+  const audio_codec_ctrl_if_t* ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
+  const audio_codec_gpio_if_t* gpio_if = audio_codec_new_gpio();
+  es8311_codec_cfg_t es_cfg = {
+      .ctrl_if = ctrl_if,
+      .gpio_if = gpio_if,
+      .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
+      .pa_pin = -1,
+      .use_mclk = true,
+      .hw_gain = {.pa_voltage = 3.3, .codec_dac_voltage = 3.3},
+  };
+  const audio_codec_if_t* codec_if = es8311_codec_new(&es_cfg);
+  esp_codec_dev_cfg_t dev_cfg = {
+      .dev_type = ESP_CODEC_DEV_TYPE_OUT,
+      .codec_if = codec_if,
+      .data_if = data_if,
+  };
+  s_speaker = esp_codec_dev_new(&dev_cfg);
+  esp_codec_dev_sample_info_t fs = {.bits_per_sample = 16, .channel = 2, .sample_rate = 44100};
+  ESP_ERROR_CHECK(esp_codec_dev_open(s_speaker, &fs) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL);
+  ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(s_speaker, 60) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL);
+}
+
+// Switches the amp on, as the board's power-amp pin does.
+static void amp_on(void) {
+  esp_io_expander_handle_t io = bsp_io_expander_init();
+  ESP_ERROR_CHECK(esp_io_expander_set_dir(io, BSP_POWER_AMP_IO, IO_EXPANDER_OUTPUT));
+  ESP_ERROR_CHECK(esp_io_expander_set_level(io, BSP_POWER_AMP_IO, true));
+}
+
+#define TONE_BLOCK_FRAMES 441
+
+static void tone_task(void* arg) {
+  const uint32_t ms = (uint32_t)(uintptr_t)arg;
+  const uint32_t blocks = (ms * 44100 / 1000 + TONE_BLOCK_FRAMES - 1) / TONE_BLOCK_FRAMES;
+  static int16_t block[TONE_BLOCK_FRAMES * 2];
+  uint32_t frames = 0;
+  const TickType_t start = xTaskGetTickCount();
+  for (uint32_t b = 0; b < blocks; ++b) {
+    for (int i = 0; i < TONE_BLOCK_FRAMES; ++i) {
+      const int16_t v = (int16_t)(8000.0 * sin(2.0 * M_PI * 440.0 * (frames + i) / 44100.0));
+      block[2 * i] = v;
+      block[2 * i + 1] = v;
+    }
+    if (esp_codec_dev_write(s_speaker, block, sizeof block) != ESP_CODEC_DEV_OK) break;
+    frames += TONE_BLOCK_FRAMES;
+  }
+  ESP_LOGI(TAG, "tone: wrote %u frames in %u ms", (unsigned)frames,
+           (unsigned)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
+  vTaskDelete(NULL);
+}
+
+static int tone_command(int argc, char** argv) {
+  const uint32_t ms = argc > 1 ? (uint32_t)atoi(argv[1]) : 1000;
+  xTaskCreatePinnedToCore(tone_task, "tone", 4096, (void*)(uintptr_t)ms, 4, NULL, 1);
+  return 0;
+}
+
 static void show_screen(void) {
   bsp_display_lock(0);
   lv_obj_t* code = lv_qrcode_create(lv_screen_active());
@@ -132,6 +223,7 @@ static void add_command(const char* name, esp_console_cmd_func_t func) {
 static void start_console(void) {
   add_command("json", json_command);
   add_command("probe", probe_command);
+  add_command("tone", tone_command);
   esp_console_repl_t* repl = NULL;
   esp_console_repl_config_t config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
   esp_console_dev_usb_serial_jtag_config_t device = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
@@ -142,7 +234,9 @@ static void start_console(void) {
 void app_main(void) {
   ESP_LOGI(TAG, "psram: %u", (unsigned)esp_psram_get_size());
   ESP_ERROR_CHECK(bsp_i2c_init());
+  open_speaker();
   bsp_display_start();
+  amp_on();
   bsp_display_brightness_set(100);
   show_screen();
   xTaskCreate(wifi_task, "wifi", 4096, NULL, 3, NULL);
