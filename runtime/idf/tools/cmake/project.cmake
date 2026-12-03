@@ -341,6 +341,8 @@ function(idf_component_register)
   else()
     add_library(${lib} INTERFACE)
   endif()
+  # As ESP-IDF names it, for components that link to another by its alias.
+  add_library(idf::${COMPONENT_NAME} ALIAS ${lib})
   set_property(GLOBAL APPEND PROPERTY PREFLASH_COMPONENT_LIBS "${lib}")
   set_property(GLOBAL PROPERTY "PREFLASH_COMPONENT_${COMPONENT_NAME}_INCLUDE_DIRS" "${includes}")
 
