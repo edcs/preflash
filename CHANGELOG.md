@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/edcs/preflash/compare/v0.5.0...v0.6.0) (2026-12-03)
+
+
+### Features
+
+* add per-tag log levels, NVS strings and the AXP2101's LDO registers ([#76](https://github.com/edcs/preflash/issues/76)) ([f5a02c8](https://github.com/edcs/preflash/commit/f5a02c8c14935b577fe1cc3812e1da45fc16be67))
+
+
+### Bug Fixes
+
+* keep project headers out of the runtime and add IDF's missing CMake commands ([#77](https://github.com/edcs/preflash/issues/77)) ([710c614](https://github.com/edcs/preflash/commit/710c614588dce3e98aa3699dc12e3b8ad8fbb75b))
+
 ## [0.5.0](https://github.com/edcs/preflash/compare/v0.4.0...v0.5.0) (2026-12-02)
 
 
