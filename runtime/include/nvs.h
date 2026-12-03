@@ -18,6 +18,7 @@ extern "C" {
 #define ESP_ERR_NVS_KEY_TOO_LONG (ESP_ERR_NVS_BASE + 0x09)
 #define ESP_ERR_NVS_INVALID_LENGTH (ESP_ERR_NVS_BASE + 0x0c)
 #define ESP_ERR_NVS_NO_FREE_PAGES (ESP_ERR_NVS_BASE + 0x0d)
+#define ESP_ERR_NVS_VALUE_TOO_LONG (ESP_ERR_NVS_BASE + 0x0e)
 #define ESP_ERR_NVS_NEW_VERSION_FOUND (ESP_ERR_NVS_BASE + 0x10)
 
 typedef uint32_t nvs_handle_t;
@@ -27,12 +28,14 @@ typedef enum {
   NVS_READWRITE,
 } nvs_open_mode_t;
 
-// Only blobs are modelled. Calls for the other value types don't exist here, so
-// firmware that uses them fails to build instead of losing data.
+// Only blobs and strings are modelled. Calls for the other value types don't exist here,
+// so firmware that uses them fails to build instead of losing data.
 esp_err_t nvs_open(const char* name, nvs_open_mode_t open_mode, nvs_handle_t* out_handle);
 void nvs_close(nvs_handle_t handle);
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char* key, const void* value, size_t length);
 esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* out_value, size_t* length);
+esp_err_t nvs_set_str(nvs_handle_t handle, const char* key, const char* value);
+esp_err_t nvs_get_str(nvs_handle_t handle, const char* key, char* out_value, size_t* length);
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char* key);
 esp_err_t nvs_commit(nvs_handle_t handle);
 

@@ -8,8 +8,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <random>
 #include <string>
+#include <string_view>
 
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -25,6 +28,11 @@
 namespace {
 
 constexpr size_t kReportedFreeBytes = 256 * 1024;
+
+std::mutex g_log_mutex;
+// Devices default to info.
+esp_log_level_t g_log_default = ESP_LOG_INFO;
+std::map<std::string, esp_log_level_t, std::less<>> g_log_levels;
 
 }  // namespace
 
@@ -125,9 +133,30 @@ extern "C" {
 
 uint32_t esp_log_timestamp(void) { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
+void esp_log_level_set(const char* tag, esp_log_level_t level) {
+  if (!tag) return;
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (std::strcmp(tag, "*") == 0) {
+    g_log_default = level;
+    g_log_levels.clear();
+  } else {
+    g_log_levels[tag] = level;
+  }
+}
+
+esp_log_level_t esp_log_level_get(const char* tag) {
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (tag) {
+    if (auto it = g_log_levels.find(std::string_view(tag)); it != g_log_levels.end()) {
+      return it->second;
+    }
+  }
+  return g_log_default;
+}
+
 void esp_log_write(esp_log_level_t level, const char* tag, const char* format, ...) {
-  // Devices default to info, so chattier levels stay quiet here too.
-  if (level == ESP_LOG_NONE || level > ESP_LOG_INFO) return;
+  // A device build leaves out anything chattier than info, so those stay quiet here too.
+  if (level == ESP_LOG_NONE || level > ESP_LOG_INFO || level > esp_log_level_get(tag)) return;
   static const char kLetters[] = "NEWIDV";
   // The lock keeps one line whole when several tasks log at once.
   flockfile(stdout);

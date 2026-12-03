@@ -177,3 +177,15 @@ TEST(Axp2101, AReleaseBeforeTheTickStillReachesTheLevels) {
   EXPECT_EQ(rig.pmu.tick(), Mode::Off);
   EXPECT_EQ(rig.pmu.tick(), std::nullopt);  // once
 }
+
+// The 4B's firmware sets ALDO1 to 3.3 V and switches it on to power its codec.
+TEST(Axp2101, ALdosSwitchAndLevelAreKept) {
+  Axp2101 pmu;
+  EXPECT_EQ(reg(pmu, 0x90), 0x00);
+  put(pmu, 0x92, 0x1c);
+  put(pmu, 0x90, reg(pmu, 0x90) | 0x01);
+  EXPECT_EQ(reg(pmu, 0x90), 0x01);
+  EXPECT_EQ(reg(pmu, 0x92), 0x1c);
+  put(pmu, 0x92, 0xff);  // bits 7:5 are reserved
+  EXPECT_EQ(reg(pmu, 0x92), 0x1f);
+}

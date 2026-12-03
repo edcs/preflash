@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 #include "nvs.h"
@@ -199,4 +200,63 @@ TEST_F(Nvs, ReadOnlyOpenOfAMissingNamespaceDoesNotCreateIt) {
   EXPECT_EQ(nvs_open("absent", NVS_READONLY, &h), ESP_ERR_NVS_NOT_FOUND);
   EXPECT_EQ(nvs_open("absent", NVS_READONLY, &h), ESP_ERR_NVS_NOT_FOUND);
   EXPECT_FALSE(fs::exists(dir_ / "nvs" / "absent"));
+}
+
+TEST_F(Nvs, StringRoundTripsWithItsNull) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("tiles", NVS_READWRITE, &h), ESP_OK);
+  size_t size = 0;
+  EXPECT_EQ(nvs_get_str(h, "list", nullptr, &size), ESP_ERR_NVS_NOT_FOUND);
+  ASSERT_EQ(nvs_set_str(h, "list", "[1,2]"), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  nvs_close(h);
+
+  ASSERT_EQ(nvs_open("tiles", NVS_READONLY, &h), ESP_OK);
+  ASSERT_EQ(nvs_get_str(h, "list", nullptr, &size), ESP_OK);
+  EXPECT_EQ(size, 6u);
+  char small[3];
+  size = sizeof small;
+  EXPECT_EQ(nvs_get_str(h, "list", small, &size), ESP_ERR_NVS_INVALID_LENGTH);
+  EXPECT_EQ(size, 6u);
+  char out[16];
+  size = sizeof out;
+  ASSERT_EQ(nvs_get_str(h, "list", out, &size), ESP_OK);
+  EXPECT_STREQ(out, "[1,2]");
+  EXPECT_EQ(size, 6u);
+  nvs_close(h);
+}
+
+TEST_F(Nvs, StringAndBlobUnderOneKeyAreSeparate) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ns", NVS_READWRITE, &h), ESP_OK);
+  ASSERT_EQ(nvs_set_str(h, "key", "text"), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  size_t size = 0;
+  EXPECT_EQ(nvs_get_blob(h, "key", nullptr, &size), ESP_ERR_NVS_NOT_FOUND);
+  const uint8_t bytes[] = {9};
+  ASSERT_EQ(nvs_set_blob(h, "key", bytes, sizeof bytes), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  char out[8];
+  size = sizeof out;
+  ASSERT_EQ(nvs_get_str(h, "key", out, &size), ESP_OK);
+  EXPECT_STREQ(out, "text");
+
+  // Erasing the key takes both, as on a device.
+  ASSERT_EQ(nvs_erase_key(h, "key"), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  EXPECT_EQ(nvs_get_str(h, "key", nullptr, &size), ESP_ERR_NVS_NOT_FOUND);
+  EXPECT_EQ(nvs_get_blob(h, "key", nullptr, &size), ESP_ERR_NVS_NOT_FOUND);
+  EXPECT_EQ(nvs_erase_key(h, "key"), ESP_ERR_NVS_NOT_FOUND);
+  nvs_close(h);
+}
+
+TEST_F(Nvs, StringLimitsMatchADevice) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ns", NVS_READWRITE, &h), ESP_OK);
+  EXPECT_EQ(nvs_set_str(h, "key", nullptr), ESP_ERR_INVALID_ARG);
+  const std::string longest(3999, 'x');
+  EXPECT_EQ(nvs_set_str(h, "key", longest.c_str()), ESP_OK);
+  const std::string too_long(4000, 'x');
+  EXPECT_EQ(nvs_set_str(h, "key", too_long.c_str()), ESP_ERR_NVS_VALUE_TOO_LONG);
+  nvs_close(h);
 }
