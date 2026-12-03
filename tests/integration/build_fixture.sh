@@ -92,7 +92,10 @@ expect_output "constructor ran"
 expect_output "embedded=hello bytes"
 expect_output "embedded text=notes length=6"
 expect_output "lvgl os_none=0 os_threads=1 color_depth=16 sdl=0"
+expect_output "added later=notes length=6"
+expect_output "thing's folder=thing"
 expect_output "ESP_PLATFORM is defined"
+expect_output "PREFLASH is defined"
 expect_no_output "asserts are off"
 
 # A project that asked for no OS in LVGL gets none.
