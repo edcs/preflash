@@ -12,6 +12,8 @@ extern const uint8_t hello_start[] asm("_binary_hello_txt_start");
 extern const uint8_t hello_end[] asm("_binary_hello_txt_end");
 extern const uint8_t notes_start[] asm("_binary_notes_txt_start");
 extern const uint8_t notes_end[] asm("_binary_notes_txt_end");
+extern const uint8_t later_start[] asm("_binary_later_txt_start");
+extern const uint8_t later_end[] asm("_binary_later_txt_end");
 
 extern "C" int from_folder_value(void);
 extern "C" int lv_stand_in_os_none(void);
@@ -39,8 +41,13 @@ extern "C" void app_main(void) {
   printf("embedded text=%s length=%d\n", notes_start, static_cast<int>(notes_end - notes_start));
   printf("lvgl os_none=%d os_threads=%d color_depth=%d sdl=%d\n", lv_stand_in_os_none(), lv_stand_in_os_threads(),
          lv_stand_in_color_depth(), lv_stand_in_sdl());
+  printf("added later=%s length=%d\n", later_start, static_cast<int>(later_end - later_start));
+  printf("thing's folder=%s\n", THING_DIR_NAME);
 #ifdef ESP_PLATFORM
   printf("ESP_PLATFORM is defined\n");
+#endif
+#ifdef PREFLASH
+  printf("PREFLASH is defined\n");
 #endif
 #ifdef NDEBUG
   printf("asserts are off\n");

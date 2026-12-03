@@ -570,7 +570,7 @@ With `CONFIG_ESP_TASK_WDT_INIT` set, the task watchdog watches subscribed tasks 
 
 Firmware sockets are the computer's own, reached by including `lwip/sockets.h` and `lwip/netdb.h`. Code that includes `<sys/socket.h>` directly isn't gated: it reaches the network whatever the Wi-Fi setting says. The lwIP header renames `socket`, `connect`, `close`, `send`, `recv`, `shutdown`, `setsockopt`, `getsockopt`, `getaddrinfo` and `freeaddrinfo` with function-like macros, so in a file that includes it, a member call with arguments such as `vfs->close(fd)` is renamed too. When Wi-Fi drops, only `send` and `recv` on a cut socket fail with `ECONNABORTED`. `read`, `write`, `sendto` and `recvfrom` on it pass through to the computer.
 
-If your firmware stops on a call Preflash doesn't implement, that call needs a stand-in.
+If your firmware stops on a call Preflash doesn't implement, that call needs a stand-in. Until it has one, firmware can step around the gap with `#ifdef PREFLASH`, which every component's build defines.
 
 ### Checks that need a person
 
