@@ -30,6 +30,8 @@ constexpr uint8_t kPrecharge = 0x61;
 constexpr uint8_t kCharge = 0x62;
 constexpr uint8_t kTermination = 0x63;
 constexpr uint8_t kChargeVoltage = 0x64;
+constexpr uint8_t kLdoEnable0 = 0x90;
+constexpr uint8_t kAldo1Voltage = 0x92;
 constexpr uint8_t kGauge = 0xa4;
 
 constexpr uint8_t kVbusGood = 0x20;        // 6.13.2.1
@@ -115,6 +117,10 @@ Axp2101::Axp2101(std::function<int64_t()> clock_ms)
   regs_[kCharge] = 0x08;         // 6.13.2.60: set by eFuse, so this 200 mA is a stand-in
   regs_[kTermination] = 0x15;    // 6.13.2.61: on, 125 mA
   regs_[kChargeVoltage] = 0x03;  // 6.13.2.62: 4.2 V
+  // The LDOs' switches and levels come from the eFuse. These stand-ins have every LDO off,
+  // and ALDO1 at 3.3 V for when firmware turns it on, as the 4B does for its codec.
+  regs_[kLdoEnable0] = 0x00;
+  regs_[kAldo1Voltage] = 0x1c;
   std::lock_guard<std::mutex> lock(g_live_mutex);
   g_live.push_back(this);
 }
@@ -210,6 +216,8 @@ uint8_t Axp2101::load(uint8_t reg) {
     case kCharge:
     case kTermination:
     case kChargeVoltage:
+    case kLdoEnable0:
+    case kAldo1Voltage:
       return regs_[reg];
     default:
       refuse(reg, "reading it has no model");
@@ -254,6 +262,13 @@ void Axp2101::store(uint8_t reg, uint8_t value) {
       break;
     case kChargeVoltage:  // 6.13.2.62
       regs_[reg] = value & 0x07;
+      break;
+    // The LDOs' rails are only stored: nothing on a simulated board loses power with them.
+    case kLdoEnable0:  // ALDO1 to DLDO1, one bit each
+      regs_[reg] = value;
+      break;
+    case kAldo1Voltage:  // 0.5 V and 100 mV a step in bits 4:0
+      regs_[reg] = value & 0x1f;
       break;
     default:
       refuse(reg, "writing it has no model");

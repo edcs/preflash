@@ -14,6 +14,9 @@
 #define BSP_CAPS_DISPLAY 1
 #define BSP_CAPS_TOUCH 1
 
+// The port bsp_i2c_get_handle opens, as CONFIG_BSP_I2C_NUM gives it in Waveshare's BSPs.
+#define BSP_I2C_NUM 0
+
 // A call, because the pin comes from the board file rather than the compile.
 #define BSP_LCD_BACKLIGHT ((gpio_num_t)preflash_backlight_pin())
 

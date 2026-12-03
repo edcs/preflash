@@ -18,6 +18,11 @@ typedef enum {
 } esp_log_level_t;
 
 uint32_t esp_log_timestamp(void);
+// "*" sets the level for every tag without one of its own, and forgets the tags' own levels,
+// as ESP-IDF does. Levels above info stay quiet, as debug calls are left out of a default
+// device build.
+void esp_log_level_set(const char* tag, esp_log_level_t level);
+esp_log_level_t esp_log_level_get(const char* tag);
 void esp_log_write(esp_log_level_t level, const char* tag, const char* format, ...)
     __attribute__((format(printf, 3, 4)));
 

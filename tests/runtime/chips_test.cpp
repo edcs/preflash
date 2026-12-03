@@ -578,7 +578,7 @@ TEST(Qmi8658DeathTest, UnmodelledReadNamesChipAndRegister) {
 
 TEST(Axp2101DeathTest, UnmodelledReadNamesChipAndRegister) {
   Axp2101 pmu;
-  EXPECT_DEATH(take(pmu, 0x90), "axp2101 register 0x90");
+  EXPECT_DEATH(take(pmu, 0x91), "axp2101 register 0x91");
   EXPECT_DEATH(take(pmu, 0x30), "axp2101 register 0x30");
 }
 
@@ -689,7 +689,7 @@ TEST(Axp2101, ReadOnlyBitsStayClear) {
 TEST(Axp2101DeathTest, UnmodelledWriteNamesChipAndRegister) {
   Axp2101 pmu;
   EXPECT_DEATH(put(pmu, 0x10, 0x34), "axp2101 register 0x10");  // anything but soft power-off
-  EXPECT_DEATH(put(pmu, 0x90, 0x01), "axp2101 register 0x90");
+  EXPECT_DEATH(put(pmu, 0x93, 0x01), "axp2101 register 0x93");
 }
 
 // The board loads once per process, so this runs in a process of its own, which
