@@ -45,6 +45,7 @@ const usage = `usage: preflash [command] [--project dir]
   web [--board file] [--port n] [--allow-host name]
                                     serve the terminal app and the device to a browser
   quit                              stop the running app
+  allow-low-ports                   let firmware's port 80 be port 80 on Linux (asks sudo)
   version                           print Preflash's version
 `
 
@@ -64,12 +65,13 @@ func main() {
 		"touch":  touch,
 		"quit":   quit,
 
-		"trace":    trace,
-		"hardware": hardware,
-		"crash":    crashReport,
-		"bench":    benchmark,
-		"check":    checkCapture,
-		"version":  printVersion,
+		"trace":           trace,
+		"hardware":        hardware,
+		"allow-low-ports": allowLowPorts,
+		"crash":           crashReport,
+		"bench":           benchmark,
+		"check":           checkCapture,
+		"version":         printVersion,
 	}
 	command, args := chooseCommand(os.Args[1:], interactive())
 	if commands[command] == nil {
@@ -230,6 +232,9 @@ func status(args []string) error {
 		}
 		if s.SerialPort != "" {
 			line("port", "%s", s.SerialPort)
+		}
+		for _, address := range webPortLines(s.WebPorts) {
+			line("web", "%s", address)
 		}
 		if s.Crashed {
 			line("crashed", "yes: preflash crash shows the report")

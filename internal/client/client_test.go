@@ -144,7 +144,7 @@ func TestDialGivesUpOnAListenerThatNeverAnswers(t *testing.T) {
 func TestStatusReadsEveryField(t *testing.T) {
 	path := shortPath(t)
 	startFake(t, path, func(req map[string]any, reply func(string)) {
-		reply(fmt.Sprintf(`{"id":%d,"ok":true,"project":"demo","board":"B","width":480,"height":320,"pid":7,"uptime_ms":1500,"backlight":40,"rotation":90,"board_rotation":180,"frames":12,"fps":3,"wifi":"connected","serial_port":"/tmp/x.tty","buttons":[{"name":"PWR","wiring":"AXP2101 PWRON","down":true},{"name":"BOOT","wiring":"GPIO0, active low","down":false}],"power":"on"}`, int(req["id"].(float64))))
+		reply(fmt.Sprintf(`{"id":%d,"ok":true,"project":"demo","board":"B","width":480,"height":320,"pid":7,"uptime_ms":1500,"backlight":40,"rotation":90,"board_rotation":180,"frames":12,"fps":3,"wifi":"connected","serial_port":"/tmp/x.tty","web_ports":[{"firmware":80,"host":8080}],"buttons":[{"name":"PWR","wiring":"AXP2101 PWRON","down":true},{"name":"BOOT","wiring":"GPIO0, active low","down":false}],"power":"on"}`, int(req["id"].(float64))))
 	})
 	c, err := Dial(path)
 	require.NoError(t, err)
@@ -153,8 +153,9 @@ func TestStatusReadsEveryField(t *testing.T) {
 	got, err := c.Status()
 	require.NoError(t, err)
 	assert.Equal(t, Status{Project: "demo", Board: "B", Width: 480, Height: 320, PID: 7, UptimeMs: 1500, Backlight: 40, Rotation: 90, BoardRotation: 180, Frames: 12, FPS: 3, WiFi: "connected", SerialPort: "/tmp/x.tty",
-		Buttons: []ButtonState{{Name: "PWR", Wiring: "AXP2101 PWRON", Down: true}, {Name: "BOOT", Wiring: "GPIO0, active low"}},
-		Power:   "on"}, got)
+		WebPorts: []WebPort{{Firmware: 80, Host: 8080}},
+		Buttons:  []ButtonState{{Name: "PWR", Wiring: "AXP2101 PWRON", Down: true}, {Name: "BOOT", Wiring: "GPIO0, active low"}},
+		Power:    "on"}, got)
 }
 
 func TestAnErrorReplyBecomesAnError(t *testing.T) {

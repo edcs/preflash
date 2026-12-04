@@ -35,6 +35,7 @@ type DeviceState struct {
 	Power         string               `json:"power"`
 	Crashed       bool                 `json:"crashed"`
 	Buttons       []client.ButtonState `json:"buttons"`
+	WebPorts      []client.WebPort     `json:"web_ports"`
 }
 
 // Picture is one frame as a PNG. App counts the apps the follower has connected to, because
@@ -142,7 +143,7 @@ func (d *device) refreshState(c *client.Client) error {
 		Width: status.Width, Height: status.Height,
 		Rotation: status.Rotation, BoardRotation: status.BoardRotation,
 		Backlight: status.Backlight, FPS: status.FPS, Power: status.Power,
-		Crashed: status.Crashed, Buttons: status.Buttons,
+		Crashed: status.Crashed, Buttons: status.Buttons, WebPorts: status.WebPorts,
 	})
 	return nil
 }

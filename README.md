@@ -57,7 +57,7 @@ Every capture here comes from [`examples/demo`](examples/demo), an ordinary ESP-
 | Input | Mouse as touch, scripted taps |
 | Firmware | FreeRTOS tasks, queues and notifications on host threads, `esp_timer`, the task watchdog, restart |
 | Storage | NVS, saved per checkout. Flash partitions registered at run time are kept in the board's state folder |
-| Network | Simulated Wi-Fi, SNTP, real HTTP and HTTPS through `esp_http_client`, and lwIP sockets on the computer's network. They work once the station holds an address, as on a board, and are cut when Wi-Fi drops |
+| Network | Simulated Wi-Fi, SNTP, real HTTP and HTTPS through `esp_http_client`, lwIP sockets on the computer's network, and [web servers](#serve-web-pages) through ESP-IDF's own `esp_http_server`. They work once the station holds an address, as on a board, and are cut when Wi-Fi drops |
 | Audio | The speaker path through `esp_codec_dev`, played on your computer |
 | Chips | PCF85063 RTC, QMI8658 motion sensor, AXP2101 power chip, TCA9554 expander and AXS15231B touch at register level. ES8311, ES7210 and GT911 answer on the bus without a behaviour model |
 | [Terminal app](#terminal-app) | The firmware's serial console under a status bar, shortcut buttons per project, a board picker, rebuilds that keep the old app on failure, debug views and a hardware panel |
@@ -304,7 +304,7 @@ status:
   - name: wifi
 ```
 
-`send` is one line or a list. `ask` prompts for each value first, with the number given as its default, and `{today}` fills in the local date. A status field shows the last value its pattern found in the serial stream: the first capture group, or the whole match with no group. Backlight, rotation, Wi-Fi and the serial port (`port`) are built in. Naming one with no pattern places it in the toolbar, and naming one with a pattern replaces it. An unknown key stops with an error naming the line, for `preflash run` too.
+`send` is one line or a list. `ask` prompts for each value first, with the number given as its default, and `{today}` fills in the local date. A status field shows the last value its pattern found in the serial stream: the first capture group, or the whole match with no group. Backlight, rotation, Wi-Fi, the serial port (`port`) and the firmware's web servers (`web`) are built in. Naming one with no pattern places it in the toolbar, and naming one with a pattern replaces it. An unknown key stops with an error naming the line, for `preflash run` too.
 
 A project that builds differently per board can name an `sdkconfig` for each one, and any board it doesn't list uses the project's `sdkconfig`. The demo builds different sources for each board:
 
@@ -357,7 +357,7 @@ A running app listens on a private Unix socket, and the `preflash` command talks
 | Command | What it does |
 | --- | --- |
 | `preflash send <line...>` | Sends a line to the firmware's console and returns without waiting for it to run. Put `--project` before the line |
-| `preflash status [--json]` | Shows the project, board, pid, uptime, backlight, rotation (LVGL's), board rotation (the way the board is turned), frames, fps, Wi-Fi state, power (`on`, `off` or `download`), the board's buttons and which are down, and serial port |
+| `preflash status [--json]` | Shows the project, board, pid, uptime, backlight, rotation (LVGL's), board rotation (the way the board is turned), frames, fps, Wi-Fi state, power (`on`, `off` or `download`), the board's buttons and which are down, serial port, and the ports the firmware's web servers answer on |
 | `preflash serial` | Prints the serial stream, starting with what this boot has kept (up to 256 KiB), and follows it through restarts until the app stops |
 | `preflash port` | Prints the virtual serial port's path |
 | `preflash shot <file.png\|file.bmp>` | Saves what the panel shows |
@@ -366,6 +366,7 @@ A running app listens on a private Unix socket, and the `preflash` command talks
 | `preflash trace --save file` | Saves what the app has kept as JSON lines |
 | `preflash hardware [name value] [--json]` | Shows the board's physical state and forced failures, or changes one |
 | `preflash hardware button <name> press\|release\|tap [ms]` | Presses one of the board's buttons, such as `BOOT`, lets go of it, or taps it: presses, waits `ms` (100 unless given) and lets go, so `tap 3000` is a three-second hold. `press` holds it until a `release`, and a `tap` of a button scripts already hold waits its time and leaves the button down. The trace's `button` stream shows each press beside what the firmware did |
+| `preflash allow-low-ports` | On Linux, lets programs listen on ports below 1024 until the computer restarts, so firmware's port 80 is port 80. It runs `sudo sysctl net.ipv4.ip_unprivileged_port_start=0`, and sudo asks for your password. macOS needs no change |
 | `preflash quit` | Stops the app and returns once it has gone |
 | `preflash crash [--json]` | Prints the last crash report |
 | `preflash bench [--board file]` | Times a clean build, a rebuild, the boot, the frame rate, the socket and the serial stream on a copy of the project |
@@ -407,6 +408,26 @@ Stdout and stderr are one stream, as a USB serial port is, so `preflash run` pri
 | `@sim quit` | Stops the simulator |
 
 Lines from stdin and `preflash send` join one queue. A console command that never returns holds up the lines behind it, but `status`, `touch`, `shot` and `quit` still work. Quit lets queued lines run first, and stops waiting once a line has gone a second without finishing. The queue holds 1 MiB: past that, `preflash send` fails and a line from stdin is dropped with a message.
+
+## Serve web pages
+
+Firmware that uses ESP-IDF's `esp_http_server` serves on the computer, so you can open its pages in a browser. Preflash builds ESP-IDF 5.4.2's own server and HTTP parser into every project, unchanged, so GET and POST, query strings, request bodies, chunked replies, error replies and wildcard URIs behave as on a board. WebSockets work when `CONFIG_HTTPD_WS_SUPPORT` is on.
+
+The server answers on the firmware's own port when the computer allows it. When the computer refuses that port, Preflash moves the server to the port plus 8000, or the next free port above that: 80 becomes 8080. Firmware still sees its own port. The console says where the server went:
+
+```
+preflash: the web server's port 80 is on localhost:8080 (port 80 needs permission: preflash allow-low-ports)
+```
+
+`preflash status` lists the ports, and the terminal app's toolbar shows `web localhost:8080`. The browser view's toolbar links to the port on whichever computer the page came from, so the link works from an iPad too. A second Preflash run asking for the same port gets the next free one, so two projects can serve at once.
+
+On Linux, ports below 1024 need permission. Run `preflash allow-low-ports` once, and port 80 stays port 80 until the computer restarts. macOS lets any user listen on them, though its firewall may ask once per build whether the app may accept incoming connections.
+
+The server listens on every interface, as a board does, so other devices on your network can reach it at the computer's address. Over SSH, forward the port the way you forward `preflash web`'s, for example `ssh -L 8080:localhost:8080 <host>`.
+
+The simulated Wi-Fi gates the server. While Wi-Fi is off, Preflash resets each incoming connection before the firmware sees it, and when Wi-Fi drops, it cuts connections the server already accepted. `internet offline` leaves the server alone, because its clients are on the LAN or this computer.
+
+The `espressif/mdns` component is a stand-in. Its calls succeed and `mdns_hostname_set` logs `mdns: would answer as <name>.local`, but nothing answers on the network, so `<name>.local` doesn't resolve. Use `localhost:<port>` instead. The `mdns_query_*` calls aren't there, so firmware that looks up other devices doesn't build.
 
 ## Debug firmware
 
@@ -568,7 +589,7 @@ OTA isn't simulated either. The running slot is always valid, and starting a dow
 
 With `CONFIG_ESP_TASK_WDT_INIT` set, the task watchdog watches subscribed tasks and a panic counts as a crash, where a device would restart. It doesn't watch idle tasks, so an idle task starved of CPU won't trip it. A task can delete itself with `vTaskDelete`, but deleting another task stops the process.
 
-Firmware sockets are the computer's own, reached by including `lwip/sockets.h` and `lwip/netdb.h`. Code that includes `<sys/socket.h>` directly isn't gated: it reaches the network whatever the Wi-Fi setting says. The lwIP header renames `socket`, `connect`, `close`, `send`, `recv`, `shutdown`, `setsockopt`, `getsockopt`, `getaddrinfo` and `freeaddrinfo` with function-like macros, so in a file that includes it, a member call with arguments such as `vfs->close(fd)` is renamed too. When Wi-Fi drops, only `send` and `recv` on a cut socket fail with `ECONNABORTED`. `read`, `write`, `sendto` and `recvfrom` on it pass through to the computer.
+Firmware sockets are the computer's own, reached by including `lwip/sockets.h` and `lwip/netdb.h`. Code that includes `<sys/socket.h>` directly isn't gated: it reaches the network whatever the Wi-Fi setting says. The lwIP header renames `socket`, `connect`, `close`, `send`, `recv`, `shutdown`, `setsockopt`, `getsockopt`, `getaddrinfo`, `freeaddrinfo`, `bind`, `listen`, `accept`, `select`, `getsockname` and `sendto` with function-like macros, so in a file that includes it, a member call with arguments such as `vfs->close(fd)` is renamed too. In C++, `std::bind` still binds functions. When Wi-Fi drops, only `send` and `recv` on a cut socket fail with `ECONNABORTED`. `read`, `write` and `recvfrom` on it pass through to the computer, and so does `sendto`, apart from a datagram to a moved port on localhost, which goes to where the port moved.
 
 If your firmware stops on a call Preflash doesn't implement, that call needs a stand-in. Until it has one, firmware can step around the gap with `#ifdef PREFLASH`, which every component's build defines.
 

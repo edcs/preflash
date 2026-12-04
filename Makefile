@@ -30,6 +30,7 @@ test: bash
 	tests/integration/web.sh
 	tests/integration/demo.sh
 	tests/integration/stream.sh
+	tests/integration/web_server.sh
 	tests/integration/snoozel.sh
 	tests/integration/nyx.sh
 

@@ -51,6 +51,19 @@ func TestAConfigCanPlaceThePort(t *testing.T) {
 	assert.Less(t, x1, x2)
 }
 
+func TestTheToolbarShowsTheWebPorts(t *testing.T) {
+	m := running(t, newFake())
+	m.opts.Config.Status = nil
+	feed(m, app.Status{Status: client.Status{WebPorts: []client.WebPort{{Firmware: 80, Host: 8080}, {Firmware: 81, Host: 81}}}})
+	wantScreen(t, m, "web localhost:8080, localhost:81")
+}
+
+func TestTheToolbarSkipsWebWithNoServer(t *testing.T) {
+	m := running(t, newFake())
+	feed(m, app.Status{Status: client.Status{}})
+	assert.NotContains(t, ansi.Strip(m.toolbarBottom()), "web")
+}
+
 func TestUptimePastAnHourShowsHours(t *testing.T) {
 	m := running(t, newFake())
 	feed(m, app.Status{Status: client.Status{UptimeMs: 3_725_000}})

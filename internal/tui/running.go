@@ -24,9 +24,10 @@ const (
 )
 
 // builtInFields are the toolbar values Preflash knows by itself, added after the config's
-// fields unless the config places them. The port comes last, being the longest, so that a
-// narrow window cuts it first: preflash port prints it in full.
-var builtInFields = []string{"backlight", "rotation", "wifi", "port"}
+// fields unless the config places them. The serial port and the web server come last, being
+// the longest, so that a narrow window cuts them first: preflash port and preflash status
+// print them in full.
+var builtInFields = []string{"backlight", "rotation", "wifi", "port", "web"}
 
 func (m *Model) runningView() string {
 	rows := make([]string, 0, m.height)
@@ -118,6 +119,9 @@ func (m *Model) fieldNames() []string {
 		if name == "port" && m.status.SerialPort == "" {
 			continue
 		}
+		if name == "web" && len(m.status.WebPorts) == 0 {
+			continue
+		}
 		if !slices.Contains(names, name) {
 			names = append(names, name)
 		}
@@ -151,6 +155,14 @@ func (m *Model) fieldValue(name string) string {
 	case "port":
 		if m.status.SerialPort != "" {
 			return cleanText(shortHome(m.status.SerialPort))
+		}
+	case "web":
+		if len(m.status.WebPorts) > 0 {
+			addresses := make([]string, len(m.status.WebPorts))
+			for i, p := range m.status.WebPorts {
+				addresses[i] = "localhost:" + strconv.Itoa(p.Host)
+			}
+			return strings.Join(addresses, ", ")
 		}
 	}
 	return unknown
