@@ -63,11 +63,9 @@ func TestThePageAndItsAssetsAreServed(t *testing.T) {
 	}))
 }
 
-// harmlessURLs are addresses nothing loads: text in vendored code's error message, and the
-// link to the firmware's own web server on this computer, which opens only when clicked.
+// harmlessURLs are addresses nothing loads: text in vendored code's error message.
 var harmlessURLs = map[string][]string{
 	"vendor/opus-decoder.min.js": {"https://github.com/eshaz/simple-yenc"},
-	"app.js":                     {"http://localhost:"},
 }
 
 var comments = regexp.MustCompile(`(?s)/\*.*?\*/|<!--.*?-->|(^|[^:"'\\])//[^\n]*`)

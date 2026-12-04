@@ -317,14 +317,16 @@ function describe() {
   if (s.crashed) [kind, words] = ['crashed', 'Crashed'];
   const power = item(`power ${kind}`, '');
   power.append(item('lamp', ''), words);
-  // The firmware's web servers, at the computer's ports that serve them.
+  // The firmware's web servers, at the computer's ports that serve them. They listen on
+  // every interface, so a page opened from another device links to the same computer.
   const web = (s.web_ports || []).map((p) => {
     const link = document.createElement('a');
+    const host = location.hostname.includes(':') ? `[${location.hostname}]` : location.hostname;
     link.className = 'web';
-    link.href = `http://localhost:${Number(p.host)}/`;
+    link.href = `${location.protocol === 'https:' ? 'http:' : location.protocol}//${host}:${Number(p.host)}/`;
     link.target = '_blank';
     link.rel = 'noopener';
-    link.textContent = `localhost:${Number(p.host)}`;
+    link.textContent = `${host}:${Number(p.host)}`;
     link.title = `The firmware's web server on port ${Number(p.firmware)}`;
     return link;
   });

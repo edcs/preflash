@@ -419,7 +419,7 @@ The server answers on the firmware's own port when the computer allows it. When 
 preflash: the web server's port 80 is on localhost:8080 (port 80 needs permission: preflash allow-low-ports)
 ```
 
-`preflash status` lists the ports, the terminal app's toolbar shows `web localhost:8080`, and the browser view's toolbar links to it. A second Preflash run asking for the same port gets the next free one, so two projects can serve at once.
+`preflash status` lists the ports, and the terminal app's toolbar shows `web localhost:8080`. The browser view's toolbar links to the port on whichever computer the page came from, so the link works from an iPad too. A second Preflash run asking for the same port gets the next free one, so two projects can serve at once.
 
 On Linux, ports below 1024 need permission. Run `preflash allow-low-ports` once, and port 80 stays port 80 until the computer restarts. macOS lets any user listen on them, though its firewall may ask once per build whether the app may accept incoming connections.
 
