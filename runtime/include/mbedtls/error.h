@@ -1,3 +1,4 @@
 #pragma once
 
-// ESP-IDF's HTTP server includes this; nothing in it is used here.
+// mbedtls's generic error, which ESP-IDF's HTTP server starts its SHA-1 result from.
+#define MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED -0x006E
