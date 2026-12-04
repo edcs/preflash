@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/edcs/preflash/compare/v0.6.0...v0.7.0) (2026-12-04)
+
+
+### Features
+
+* serve pages from firmware with ESP-IDF's HTTP server ([#79](https://github.com/edcs/preflash/issues/79)) ([da8a1e6](https://github.com/edcs/preflash/commit/da8a1e6e60b1b646d7857718debc19265b28034e))
+* show where firmware's web server answers and test it end to end ([#80](https://github.com/edcs/preflash/issues/80)) ([b300665](https://github.com/edcs/preflash/commit/b300665d111742941e8b49041a7f7bcd281c6f8a))
+
 ## [0.6.0](https://github.com/edcs/preflash/compare/v0.5.0...v0.6.0) (2026-12-03)
 
 
