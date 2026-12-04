@@ -485,10 +485,19 @@ int preflash_lwip_accept(int fd, struct sockaddr* address, socklen_t* length) {
     socklen_t peer_length = sizeof peer;
     const int conn = accept(fd, reinterpret_cast<sockaddr*>(&peer), &peer_length);
     if (conn < 0) return conn;
-    // Without Wi-Fi nobody could have reached the board, so firmware never hears of it,
-    // and a blocking accept goes on waiting as the board's would.
+    // Without Wi-Fi nobody could have reached the board, so firmware never hears of it.
+    // A blocking accept mustn't then wait for the next client: a server's select saw this
+    // one before the Wi-Fi went, and its thread also reads the server's stop message. So
+    // with nothing else queued, it reports the connection gone, as accept does for one that
+    // died in the queue.
     if (!preflash::net_has_address()) {
       turn_away(conn, peer);
+      pollfd p{fd, POLLIN, 0};
+      const bool blocking = (fcntl(fd, F_GETFL) & O_NONBLOCK) == 0;
+      if (blocking && poll(&p, 1, 0) <= 0) {
+        errno = ECONNABORTED;
+        return -1;
+      }
       continue;
     }
     preflash::platform::ignore_hang_ups(conn);

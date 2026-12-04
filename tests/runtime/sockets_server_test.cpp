@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <string>
 #include <thread>
 
@@ -273,6 +274,34 @@ TEST_F(ServerSockets, AcceptDropsWhileWiFiIsOff) {
   EXPECT_EQ(peer.ss_family, AF_INET);
   close(conn);
   (close)(welcome);
+  close(fd);
+}
+
+// A server's select saw a connection with Wi-Fi on, and Wi-Fi went before its accept ran.
+// A board's accept would return that connection; this one turns it away and mustn't then
+// block the server's thread, which also reads the server's stop message.
+TEST_F(ServerSockets, ABlockingAcceptDoesNotWaitAfterATurnAway) {
+  const int port = free_port();
+  const sockaddr_in a = any_v4(port);
+  const int fd = firmware_listener(reinterpret_cast<const sockaddr*>(&a), sizeof a);
+  ASSERT_GE(fd, 0);
+  const int client = client_to(port);
+  ASSERT_TRUE(readable(fd, 1000));
+  preflash::net_set_address_for_test(false);
+  auto accepted = std::async(std::launch::async, [fd] {
+    const int conn = accept(fd, nullptr, nullptr);
+    return std::make_pair(conn, errno);
+  });
+  const bool returned = accepted.wait_for(2s) == std::future_status::ready;
+  if (!returned) {
+    preflash::net_set_address_for_test(true);
+    (close)(client_to(port));  // lets the stuck accept go, so the test can end
+  }
+  ASSERT_TRUE(returned) << "accept blocked";
+  const auto [conn, error] = accepted.get();
+  EXPECT_EQ(conn, -1);
+  EXPECT_EQ(error, ECONNABORTED);
+  (close)(client);
   close(fd);
 }
 
