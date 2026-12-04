@@ -13,6 +13,9 @@
 #include "mdns.h"
 
 static const char* TAG = "web";
+static httpd_handle_t s_server = NULL;
+
+static void serve(void);
 
 static esp_err_t hello(httpd_req_t* req) {
   char query[64] = "";
@@ -65,6 +68,22 @@ static esp_err_t not_found(httpd_req_t* req, httpd_err_code_t error) {
   return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "nothing here");
 }
 
+// httpd_stop waits for the server's own thread, so it runs from a task of its own.
+static void restart_task(void* arg) {
+  (void)arg;
+  vTaskDelay(pdMS_TO_TICKS(100));  // lets the reply go first
+  ESP_ERROR_CHECK(httpd_stop(s_server));
+  s_server = NULL;
+  serve();
+  vTaskDelete(NULL);
+}
+
+static esp_err_t restart(httpd_req_t* req) {
+  httpd_resp_sendstr(req, "restarting");
+  xTaskCreate(restart_task, "restart", 4096, NULL, 3, NULL);
+  return ESP_OK;
+}
+
 static esp_err_t ws(httpd_req_t* req) {
   if (req->method == HTTP_GET) return ESP_OK;  // the handshake
   uint8_t payload[128];
@@ -83,12 +102,14 @@ static void serve(void) {
   config.uri_match_fn = httpd_uri_match_wildcard;
   httpd_handle_t server = NULL;
   ESP_ERROR_CHECK(httpd_start(&server, &config));
+  s_server = server;
   const httpd_uri_t uris[] = {
       {.uri = "/hello", .method = HTTP_GET, .handler = hello},
       {.uri = "/echo", .method = HTTP_POST, .handler = echo},
       {.uri = "/chunks", .method = HTTP_GET, .handler = chunks},
       {.uri = "/go", .method = HTTP_GET, .handler = go},
       {.uri = "/files/*", .method = HTTP_GET, .handler = files},
+      {.uri = "/restart", .method = HTTP_GET, .handler = restart},
       {.uri = "/ws", .method = HTTP_GET, .handler = ws, .is_websocket = true},
   };
   for (size_t i = 0; i < sizeof uris / sizeof uris[0]; ++i) {

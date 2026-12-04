@@ -132,6 +132,12 @@ wait_for_output "wifi: got ip" 3
 [ "$(host_port "$project")" = "$port" ] || fail "the port changed across a reset"
 [ "$(get "$base/hello?name=again")" = "hello again" ] || fail "serving after a reset"
 
+# Firmware that stops its server and starts it again gets the same port.
+get "$base/restart" > /dev/null || fail "asking for a restart"
+wait_for_output "web: ready" 3
+[ "$(host_port "$project")" = "$port" ] || fail "the port changed across httpd_stop and httpd_start"
+[ "$(get "$base/hello?name=restarted")" = "hello restarted" ] || fail "serving after a restart"
+
 # A second run on the same computer serves too, on a port of its own.
 second_log="$scratch/second.log"
 mkfifo "$scratch/second.in"
