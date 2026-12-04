@@ -71,6 +71,10 @@ static inline TaskHandle_t xTaskCreateStatic(TaskFunction_t task, const char* na
 }
 
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
+// How much of a task's stack has never been used, in bytes, nullptr meaning the caller. A
+// host thread's use can't be seen, so this is all of the stack the task declared, and
+// app_main's is CONFIG_ESP_MAIN_TASK_STACK_SIZE.
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task);
 char* pcTaskGetName(TaskHandle_t task);
 
 BaseType_t xTaskNotifyGive(TaskHandle_t task);

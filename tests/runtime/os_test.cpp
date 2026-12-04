@@ -14,6 +14,7 @@
 #include <unistd.h>
 #endif
 
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_wifi.h"
 #include "esp_err.h"
@@ -493,4 +494,43 @@ TEST(Tasks, AStaticTaskRuns) {
   EXPECT_EQ(xTaskCreateStaticPinnedToCore(static_task, "static", 4096, &parameter, 1, stack,
                                           nullptr, 0),
             nullptr);
+}
+
+// The host has no regions to measure, so these report the same fixed figure as the free size:
+// enough for firmware that logs them or checks for room before a big allocation.
+TEST(Heap, TheLargestBlockAndTheLowWaterMarkMatchTheFreeSize) {
+  const size_t free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  ASSERT_GT(free, 0u);
+  EXPECT_EQ(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), free);
+  EXPECT_EQ(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), free);
+  EXPECT_EQ(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM), heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
+namespace {
+std::atomic<UBaseType_t> g_own_high_water{0};
+void report_own_high_water(void*) {
+  g_own_high_water = uxTaskGetStackHighWaterMark(nullptr);
+  vTaskDelete(nullptr);
+}
+}  // namespace
+
+// A host thread's stack use can't be seen, so a task reports all of what it declared as free.
+TEST(Tasks, TheStackHighWaterMarkIsTheDeclaredStack) {
+  TaskHandle_t task = nullptr;
+  ASSERT_EQ(xTaskCreate(report_own_high_water, "water", 3000, nullptr, 1, &task), pdPASS);
+  for (int i = 0; i < 200 && g_own_high_water == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(g_own_high_water, 3000u);
+  EXPECT_EQ(uxTaskGetStackHighWaterMark(task), 3000u);
+}
+
+TEST(Tasks, AppMainsHighWaterMarkIsTheMainTaskStack) {
+  UBaseType_t main_stack = 0;
+  std::thread([&main_stack] { main_stack = uxTaskGetStackHighWaterMark(nullptr); }).join();
+#ifdef CONFIG_ESP_MAIN_TASK_STACK_SIZE
+  EXPECT_EQ(main_stack, static_cast<UBaseType_t>(CONFIG_ESP_MAIN_TASK_STACK_SIZE));
+#else
+  EXPECT_EQ(main_stack, 3584u);
+#endif
 }
