@@ -38,9 +38,9 @@ sockaddr_in any_v4(int port) {
 class HeldPort {
  public:
   // Below 57000, so that its substitutes fit under 65536.
-  explicit HeldPort(int family = AF_INET) {
+  explicit HeldPort(int family = AF_INET, int type = SOCK_STREAM) {
     for (int port = 20000 + static_cast<int>(::getpid() % 1000) * 30; port < 57000; ++port) {
-      fd_ = (socket)(family, SOCK_STREAM, 0);
+      fd_ = (socket)(family, type, 0);
       sockaddr_storage at{};
       socklen_t length = sizeof(sockaddr_in);
       if (family == AF_INET6) {
@@ -52,7 +52,8 @@ class HeldPort {
       } else {
         *reinterpret_cast<sockaddr_in*>(&at) = any_v4(port);
       }
-      if ((bind)(fd_, reinterpret_cast<sockaddr*>(&at), length) == 0 && (listen)(fd_, 1) == 0) {
+      if ((bind)(fd_, reinterpret_cast<sockaddr*>(&at), length) == 0 &&
+          (type != SOCK_STREAM || (listen)(fd_, 1) == 0)) {
         port_ = port;
         return;
       }
@@ -62,6 +63,7 @@ class HeldPort {
   }
   ~HeldPort() { (close)(fd_); }
   int port() const { return port_; }
+  int fd() const { return fd_; }
 
  private:
   int fd_ = -1;
@@ -204,12 +206,9 @@ TEST_F(ServerSockets, PortZeroPassesThrough) {
 
 TEST_F(ServerSockets, LoopbackUdpSendtoFollowsTheRemap) {
   // A UDP port held elsewhere, as a second run's control socket finds the first's.
-  const int holder = (socket)(AF_INET, SOCK_DGRAM, 0);
-  sockaddr_in h = loopback(0);
-  ASSERT_EQ((bind)(holder, reinterpret_cast<sockaddr*>(&h), sizeof h), 0);
-  socklen_t length = sizeof h;
-  (getsockname)(holder, reinterpret_cast<sockaddr*>(&h), &length);
-  const int port = ntohs(h.sin_port);
+  HeldPort held(AF_INET, SOCK_DGRAM);
+  const int holder = held.fd();
+  const int port = held.port();
 
   const int receiver = socket(AF_INET, SOCK_DGRAM, 0);
   const sockaddr_in at = loopback(port);
@@ -224,7 +223,6 @@ TEST_F(ServerSockets, LoopbackUdpSendtoFollowsTheRemap) {
   EXPECT_FALSE(readable(holder, 0));  // nothing went to the other program's socket
   close(sender);
   close(receiver);
-  (close)(holder);
 }
 
 // lwIP takes an address in a sockaddr_storage with that struct's size, as ESP-IDF's server
