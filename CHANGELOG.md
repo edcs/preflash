@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/edcs/preflash/compare/v0.7.0...v0.8.0) (2026-12-04)
+
+
+### Features
+
+* add NVS integers, FreeRTOS static creators and heap and stack figures ([#82](https://github.com/edcs/preflash/issues/82)) ([e29d88b](https://github.com/edcs/preflash/commit/e29d88b74ea54a2fd5187aab7844e3772256fed4))
+
 ## [0.7.0](https://github.com/edcs/preflash/compare/v0.6.0...v0.7.0) (2026-12-04)
 
 
