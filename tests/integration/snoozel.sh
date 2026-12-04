@@ -181,7 +181,7 @@ wait_for_brightness "$lit"
 
 send "settings"
 wait_for_output "wifi off"
-send "menu 4"
+send "menu 5"
 wait_for_output "menu: open"
 send "@sim touch 410 102"
 send "settings"
@@ -257,7 +257,9 @@ for tenths in $(seq 1 50); do
   sleep 0.1
 done
 [ -n "$reading" ] || fail "no time from rtc" "$(cat "$app_log")"
-drift="$(($(date -u +%s) - $(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$reading" +%s)))"
+# BSD date on macOS, GNU date on Linux.
+read_at="$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$reading" +%s 2>/dev/null || date -u -d "$reading" +%s)"
+drift="$(($(date -u +%s) - read_at))"
 [ "${drift#-}" -le 2 ] || fail "rtc is $drift s from the Mac's clock: $reading"
 sleep 3
 send "fake $noon"

@@ -181,6 +181,10 @@ void heap_caps_free(void* ptr) { std::free(ptr); }
 
 size_t heap_caps_get_free_size(uint32_t) { return kReportedFreeBytes; }
 
+size_t heap_caps_get_largest_free_block(uint32_t) { return kReportedFreeBytes; }
+
+size_t heap_caps_get_minimum_free_size(uint32_t) { return kReportedFreeBytes; }
+
 // The project's version where it has one, as ESP-IDF finds it.
 #ifndef PREFLASH_APP_VERSION
 #define PREFLASH_APP_VERSION "simulator"

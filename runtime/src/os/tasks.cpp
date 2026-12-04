@@ -173,6 +173,17 @@ void vTaskDelete(TaskHandle_t task) {
 
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task(); }
 
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task) {
+  tskTaskControlBlock* block = task ? task : current_task();
+  if (block->stack != 0) return block->stack;
+  // Only app_main's thread has no declared stack.
+#ifdef CONFIG_ESP_MAIN_TASK_STACK_SIZE
+  return CONFIG_ESP_MAIN_TASK_STACK_SIZE;
+#else
+  return 3584;  // ESP-IDF's default
+#endif
+}
+
 char* pcTaskGetName(TaskHandle_t task) {
   return (task ? task : current_task())->name.data();
 }
