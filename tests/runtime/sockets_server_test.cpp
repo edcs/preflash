@@ -38,11 +38,21 @@ sockaddr_in any_v4(int port) {
 class HeldPort {
  public:
   // Below 57000, so that its substitutes fit under 65536.
-  HeldPort() {
+  explicit HeldPort(int family = AF_INET) {
     for (int port = 20000 + static_cast<int>(::getpid() % 1000) * 30; port < 57000; ++port) {
-      fd_ = (socket)(AF_INET, SOCK_STREAM, 0);
-      sockaddr_in a = any_v4(port);
-      if ((bind)(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && (listen)(fd_, 1) == 0) {
+      fd_ = (socket)(family, SOCK_STREAM, 0);
+      sockaddr_storage at{};
+      socklen_t length = sizeof(sockaddr_in);
+      if (family == AF_INET6) {
+        auto* v6 = reinterpret_cast<sockaddr_in6*>(&at);
+        v6->sin6_family = AF_INET6;
+        v6->sin6_addr = in6addr_any;
+        v6->sin6_port = htons(static_cast<uint16_t>(port));
+        length = sizeof(sockaddr_in6);
+      } else {
+        *reinterpret_cast<sockaddr_in*>(&at) = any_v4(port);
+      }
+      if ((bind)(fd_, reinterpret_cast<sockaddr*>(&at), length) == 0 && (listen)(fd_, 1) == 0) {
         port_ = port;
         return;
       }
@@ -168,7 +178,8 @@ TEST_F(ServerSockets, Ipv6WildcardRemaps) {
   const int probe = (socket)(AF_INET6, SOCK_STREAM, 0);
   if (probe < 0) GTEST_SKIP() << "no IPv6 here";
   (close)(probe);
-  HeldPort held;
+  // Held on IPv6, which macOS needs to refuse the bind: there an IPv4 holder doesn't.
+  HeldPort held(AF_INET6);
   sockaddr_in6 a{};
   a.sin6_family = AF_INET6;
   a.sin6_addr = in6addr_any;
@@ -214,6 +225,25 @@ TEST_F(ServerSockets, LoopbackUdpSendtoFollowsTheRemap) {
   close(sender);
   close(receiver);
   (close)(holder);
+}
+
+// lwIP takes an address in a sockaddr_storage with that struct's size, as ESP-IDF's server
+// passes its control socket's; macOS refuses any length but the family's own.
+TEST_F(ServerSockets, AStorageSizedAddressBindsAndSends) {
+  sockaddr_storage at{};
+  auto* v4 = reinterpret_cast<sockaddr_in*>(&at);
+  v4->sin_family = AF_INET;
+  v4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  v4->sin_port = htons(static_cast<uint16_t>(free_port()));
+  const int receiver = socket(AF_INET, SOCK_DGRAM, 0);
+  ASSERT_EQ(bind(receiver, reinterpret_cast<const sockaddr*>(&at), sizeof at), 0)
+      << std::strerror(errno);
+  const int sender = socket(AF_INET, SOCK_DGRAM, 0);
+  ASSERT_EQ(sendto(sender, "hi", 2, 0, reinterpret_cast<const sockaddr*>(&at), sizeof at), 2)
+      << std::strerror(errno);
+  ASSERT_TRUE(readable(receiver, 1000));
+  close(sender);
+  close(receiver);
 }
 
 TEST_F(ServerSockets, AcceptDropsWhileWiFiIsOff) {

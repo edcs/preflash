@@ -169,6 +169,12 @@ bool is_ip(const sockaddr* address, socklen_t length) {
   return false;
 }
 
+// The family's own size. lwIP takes a longer length, such as a sockaddr_storage's, which
+// ESP-IDF's server passes; macOS refuses it.
+socklen_t family_length(const sockaddr* address) {
+  return address->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+}
+
 int port_of(const sockaddr* address) {
   if (address->sa_family == AF_INET) {
     return ntohs(reinterpret_cast<const sockaddr_in*>(address)->sin_port);
@@ -405,7 +411,9 @@ void preflash_lwip_freeaddrinfo(struct addrinfo* list) {
 }
 
 int preflash_lwip_bind(int fd, const struct sockaddr* address, socklen_t length) {
-  if (!is_ip(address, length) || port_of(address) == 0) return bind(fd, address, length);
+  if (!is_ip(address, length)) return bind(fd, address, length);
+  length = family_length(address);
+  if (port_of(address) == 0) return bind(fd, address, length);
   Table& t = table();
   {
     std::lock_guard<std::mutex> lock(t.mutex);
@@ -559,9 +567,9 @@ int preflash_lwip_getsockname(int fd, struct sockaddr* address, socklen_t* lengt
 
 ssize_t preflash_lwip_sendto(int fd, const void* data, size_t size, int flags,
                              const struct sockaddr* address, socklen_t length) {
-  if (!is_ip(address, length) || !is_loopback(address)) {
-    return sendto(fd, data, size, flags, address, length);
-  }
+  if (!is_ip(address, length)) return sendto(fd, data, size, flags, address, length);
+  length = family_length(address);
+  if (!is_loopback(address)) return sendto(fd, data, size, flags, address, length);
   // A datagram to a port of this run's own that was moved goes where it was moved to, as a
   // server's stop message reaches its own control socket.
   const int port = port_of(address);
