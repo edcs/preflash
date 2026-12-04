@@ -66,6 +66,13 @@ type Hello struct {
 }
 
 // Status is a running app's state.
+// WebPort is a port the firmware listens on, and the computer's port that serves it. They
+// differ when the computer refused the firmware's own.
+type WebPort struct {
+	Firmware int `json:"firmware"`
+	Host     int `json:"host"`
+}
+
 type Status struct {
 	Project   string `json:"project"`
 	Board     string `json:"board"`
@@ -83,6 +90,8 @@ type Status struct {
 	WiFi          string `json:"wifi"`
 	// SerialPort is the path a companion app opens, empty if the app has no port.
 	SerialPort string `json:"serial_port"`
+	// WebPorts are the TCP ports the firmware listens on, in the order it bound them.
+	WebPorts []WebPort `json:"web_ports"`
 	// Crashed says firmware has crashed and the app is held where it stopped.
 	Crashed bool `json:"crashed"`
 	// Buttons are the board's buttons in the board file's order, which is the window's strip.

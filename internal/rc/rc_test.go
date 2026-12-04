@@ -178,6 +178,13 @@ func TestPortIsABuiltInField(t *testing.T) {
 	assert.Nil(t, c.Status[0].Pattern)
 }
 
+func TestWebIsABuiltInField(t *testing.T) {
+	c, err := Parse("rc", []byte("status:\n  - name: web\n"))
+	require.NoError(t, err)
+	require.Len(t, c.Status, 1)
+	assert.Nil(t, c.Status[0].Pattern)
+}
+
 func TestSdkconfigsMapBoardsToFiles(t *testing.T) {
 	c, err := Parse("rc", []byte("sdkconfig:\n  ESP32-S3-Touch-LCD-3.49-V2: sdkconfig.349\n"))
 

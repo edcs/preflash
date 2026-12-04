@@ -57,6 +57,7 @@ type fakeApp struct {
 	ops      []string
 	reqs     []map[string]any
 	rotation int
+	webPorts []client.WebPort
 	gate     chan struct{}
 	maxWrite time.Duration
 	stubborn bool // quit is answered but the app never goes
@@ -146,7 +147,8 @@ func (a *fakeApp) serve(c *fakeConn) {
 		case "status":
 			a.mu.Lock()
 			status := client.Status{Project: "demo", Board: "B", Width: a.width, Height: a.height,
-				BoardRotation: a.rotation, Frames: a.frame, Power: "on", Buttons: append([]client.ButtonState(nil), a.buttons...)}
+				BoardRotation: a.rotation, Frames: a.frame, Power: "on", Buttons: append([]client.ButtonState(nil), a.buttons...),
+				WebPorts: append([]client.WebPort(nil), a.webPorts...)}
 			a.mu.Unlock()
 			body, _ := json.Marshal(status)
 			c.line(fmt.Sprintf(`{"id":%d,"ok":true,%s`, id, body[1:]))
@@ -265,6 +267,13 @@ func (a *fakeApp) holdFrames() (release func()) {
 			close(gate)
 		})
 	}
+}
+
+// setWebPorts changes the web_ports the status reports.
+func (a *fakeApp) setWebPorts(ports ...client.WebPort) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.webPorts = ports
 }
 
 // setRotation changes the board_rotation the status reports.

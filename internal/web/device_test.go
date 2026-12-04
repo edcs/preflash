@@ -129,6 +129,17 @@ func TestNoAppMeansNotConnected(t *testing.T) {
 	assert.Equal(t, 8, s.Width)
 }
 
+func TestTheStateCarriesTheWebPorts(t *testing.T) {
+	path := shortPath(t)
+	a := startFakeApp(t, path, 8, 6)
+	a.setWebPorts(client.WebPort{Firmware: 80, Host: 8080})
+	d := startDevice(t, path)
+	states, _, stop := d.watch()
+	defer stop()
+	s := stateWhere(t, states, 2*time.Second, func(s DeviceState) bool { return s.Connected })
+	assert.Equal(t, []client.WebPort{{Firmware: 80, Host: 8080}}, s.WebPorts)
+}
+
 func TestANewAppStartsTheFramesAgain(t *testing.T) {
 	path := shortPath(t)
 	old := startFakeApp(t, path, 8, 6)

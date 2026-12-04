@@ -54,7 +54,7 @@ type Field struct {
 }
 
 // builtIn is what a status field can show with no pattern.
-var builtIn = map[string]bool{"backlight": true, "rotation": true, "wifi": true, "port": true}
+var builtIn = map[string]bool{"backlight": true, "rotation": true, "wifi": true, "port": true, "web": true}
 
 var (
 	placeholder = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)

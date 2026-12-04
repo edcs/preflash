@@ -317,7 +317,18 @@ function describe() {
   if (s.crashed) [kind, words] = ['crashed', 'Crashed'];
   const power = item(`power ${kind}`, '');
   power.append(item('lamp', ''), words);
-  statusEl.replaceChildren(board, power, item('fps', `${s.fps ?? 0} fps`));
+  // The firmware's web servers, at the computer's ports that serve them.
+  const web = (s.web_ports || []).map((p) => {
+    const link = document.createElement('a');
+    link.className = 'web';
+    link.href = `http://localhost:${Number(p.host)}/`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = `localhost:${Number(p.host)}`;
+    link.title = `The firmware's web server on port ${Number(p.firmware)}`;
+    return link;
+  });
+  statusEl.replaceChildren(board, power, item('fps', `${s.fps ?? 0} fps`), ...web);
 }
 
 function showPicture(blob, ws) {

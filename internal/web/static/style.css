@@ -260,7 +260,7 @@ button {
   border-bottom: 1px solid var(--line);
 }
 
-/* The board, its power and its frame rate, each its own item. */
+/* The board, its power, its frame rate and any web server, each its own item. */
 .readout {
   flex: 1 1 8em;
   display: flex;
@@ -311,6 +311,12 @@ button {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+.readout .web {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.readout .web:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* The speaker and the zoom controls, at the toolbar's end. */
 .head-tools {
