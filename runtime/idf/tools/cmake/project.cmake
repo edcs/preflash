@@ -509,19 +509,14 @@ function(preflash_add_components config_dir)
   if(NOT has_json)
     preflash_add_json()
   endif()
-  # A project's own component of the same name stands in for ESP-IDF's, as in ESP-IDF.
-  foreach(name IN ITEMS http_parser esp_http_server)
+  # A project's own component of the same name stands in for ESP-IDF's, as in ESP-IDF. The
+  # server comes first: plain archives link in this order, and it needs the parser after it.
+  # Linking one to the other instead would name the parser twice, which Apple's linker warns of.
+  foreach(name IN ITEMS esp_http_server http_parser)
     if(NOT name IN_LIST names)
       preflash_add_carried_component(${name})
     endif()
   endforeach()
-  # ESP-IDF links a component's REQUIRES after it; plain archives need that order here too.
-  if(TARGET __idf_esp_http_server AND TARGET __idf_http_parser)
-    get_target_property(type __idf_esp_http_server TYPE)
-    if(NOT type STREQUAL "INTERFACE_LIBRARY")
-      target_link_libraries(__idf_esp_http_server PUBLIC __idf_http_parser)
-    endif()
-  endif()
 endfunction()
 
 # The version esp_app_get_description reports, found as ESP-IDF finds it: PROJECT_VER, or else
