@@ -4,7 +4,8 @@
 #include <atomic>
 #include <chrono>
 
-#include "esp_compiler.h"
+// ESP-IDF code reaches the diagnostic macros through esp_err.h.
+#include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 

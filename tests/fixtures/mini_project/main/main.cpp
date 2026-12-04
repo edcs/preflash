@@ -2,6 +2,7 @@
 #include <cstdio>
 
 #include "all.h"
+#include "esp_http_server.h"
 #include "header_only.h"
 #include "sdkconfig.h"
 // This component doesn't list thing in REQUIRES.
@@ -54,5 +55,17 @@ extern "C" void app_main(void) {
 #endif
   // No include for this: the firmware's standard library brings it in.
   printf("clamped=%d\n", std::clamp(9, 1, 3));
+  // ESP-IDF's defaults fill what the sdkconfig leaves out, and only that.
+  printf("CONFIG_HTTPD_MAX_URI_LEN=%d\n", CONFIG_HTTPD_MAX_URI_LEN);
+  printf("CONFIG_HTTPD_PURGE_BUF_LEN=%d\n", CONFIG_HTTPD_PURGE_BUF_LEN);
+#ifndef CONFIG_LWIP_IPV6
+  printf("CONFIG_LWIP_IPV6 is off\n");
+#endif
+  // ESP-IDF's server comes with every build, as it does on ESP-IDF. Port 0 needs no network.
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  config.server_port = 0;
+  httpd_handle_t server = nullptr;
+  printf("httpd_start=%s\n", esp_err_to_name(httpd_start(&server, &config)));
+  if (server) printf("httpd_stop=%s\n", esp_err_to_name(httpd_stop(server)));
   printf("app_main finished\n");
 }

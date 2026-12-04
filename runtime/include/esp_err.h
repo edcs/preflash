@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "esp_compiler.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
