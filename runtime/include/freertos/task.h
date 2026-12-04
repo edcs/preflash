@@ -47,6 +47,29 @@ static inline BaseType_t xTaskCreatePinnedToCoreWithCaps(TaskFunction_t task, co
 }
 static inline void vTaskDeleteWithCaps(TaskHandle_t task) { vTaskDelete(task); }
 
+// The stack and control block are the caller's on a device; a host thread has its own, so
+// they're only checked for. Either missing fails, as configASSERT would stop a device.
+static inline TaskHandle_t xTaskCreateStaticPinnedToCore(TaskFunction_t task, const char* name,
+                                                         uint32_t stack_depth, void* parameter,
+                                                         UBaseType_t priority, StackType_t* stack,
+                                                         StaticTask_t* control_block,
+                                                         BaseType_t core_id) {
+  TaskHandle_t created = NULL;
+  if (!stack || !control_block) return NULL;
+  if (xTaskCreatePinnedToCore(task, name, stack_depth, parameter, priority, &created, core_id) !=
+      pdPASS) {
+    return NULL;
+  }
+  return created;
+}
+static inline TaskHandle_t xTaskCreateStatic(TaskFunction_t task, const char* name,
+                                             uint32_t stack_depth, void* parameter,
+                                             UBaseType_t priority, StackType_t* stack,
+                                             StaticTask_t* control_block) {
+  return xTaskCreateStaticPinnedToCore(task, name, stack_depth, parameter, priority, stack,
+                                       control_block, tskNO_AFFINITY);
+}
+
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
 char* pcTaskGetName(TaskHandle_t task);
 

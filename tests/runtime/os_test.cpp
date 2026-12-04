@@ -423,3 +423,74 @@ TEST(Tasks, ALateDelayUntilReturnsAtOnce) {
 static void IRAM_ATTR attributed_function() {}
 
 TEST(Attributes, AFunctionCanGoInInstructionRam) { attributed_function(); }
+
+// Static creators take the caller's buffers; here they're accepted and the object lives on
+// the host heap, as with the stack sizes tasks ignore.
+TEST(Semaphore, AStaticMutexStartsFree) {
+  StaticSemaphore_t buffer;
+  SemaphoreHandle_t mutex = xSemaphoreCreateMutexStatic(&buffer);
+  ASSERT_NE(mutex, nullptr);
+  EXPECT_EQ(xSemaphoreTake(mutex, 0), pdTRUE);
+  EXPECT_EQ(xSemaphoreTake(mutex, 0), pdFALSE);
+  EXPECT_EQ(xSemaphoreGive(mutex), pdTRUE);
+  EXPECT_EQ(xSemaphoreTake(mutex, 0), pdTRUE);
+  vSemaphoreDelete(mutex);
+}
+
+TEST(Semaphore, StaticBinaryAndCountingOnesBehaveLikeTheOthers) {
+  StaticSemaphore_t binary_buffer;
+  SemaphoreHandle_t binary = xSemaphoreCreateBinaryStatic(&binary_buffer);
+  ASSERT_NE(binary, nullptr);
+  EXPECT_EQ(xSemaphoreTake(binary, 0), pdFALSE);
+  vSemaphoreDelete(binary);
+
+  StaticSemaphore_t counting_buffer;
+  SemaphoreHandle_t counting = xSemaphoreCreateCountingStatic(3, 2, &counting_buffer);
+  ASSERT_NE(counting, nullptr);
+  EXPECT_EQ(uxSemaphoreGetCount(counting), 2u);
+  vSemaphoreDelete(counting);
+}
+
+TEST(Semaphore, AStaticCreatorWithoutABufferReturnsNull) {
+  EXPECT_EQ(xSemaphoreCreateMutexStatic(nullptr), nullptr);
+  EXPECT_EQ(xSemaphoreCreateBinaryStatic(nullptr), nullptr);
+  EXPECT_EQ(xSemaphoreCreateCountingStatic(1, 0, nullptr), nullptr);
+}
+
+TEST(Queues, AStaticQueueKeepsOrder) {
+  static uint8_t storage[4 * sizeof(int)];
+  StaticQueue_t buffer;
+  QueueHandle_t queue = xQueueCreateStatic(4, sizeof(int), storage, &buffer);
+  ASSERT_NE(queue, nullptr);
+  for (int i = 1; i <= 3; ++i) ASSERT_EQ(xQueueSend(queue, &i, 0), pdTRUE);
+  for (int i = 1; i <= 3; ++i) {
+    int out = 0;
+    ASSERT_EQ(xQueueReceive(queue, &out, 0), pdTRUE);
+    EXPECT_EQ(out, i);
+  }
+  EXPECT_EQ(xQueueCreateStatic(4, sizeof(int), storage, nullptr), nullptr);
+}
+
+namespace {
+std::atomic<int> g_static_task_ran{0};
+void static_task(void* parameter) {
+  g_static_task_ran = *static_cast<int*>(parameter);
+  vTaskDelete(nullptr);
+}
+}  // namespace
+
+TEST(Tasks, AStaticTaskRuns) {
+  static StackType_t stack[4096];
+  static StaticTask_t tcb;
+  static int parameter = 7;
+  TaskHandle_t task = xTaskCreateStatic(static_task, "static", 4096, &parameter, 1, stack, &tcb);
+  ASSERT_NE(task, nullptr);
+  for (int i = 0; i < 200 && g_static_task_ran == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(g_static_task_ran, 7);
+  EXPECT_EQ(xTaskCreateStatic(static_task, "static", 4096, &parameter, 1, nullptr, &tcb), nullptr);
+  EXPECT_EQ(xTaskCreateStaticPinnedToCore(static_task, "static", 4096, &parameter, 1, stack,
+                                          nullptr, 0),
+            nullptr);
+}
