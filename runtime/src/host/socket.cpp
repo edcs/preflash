@@ -163,6 +163,12 @@ void op_hello(Connection& c, const json&, const json& id) {
             {"pid", getpid()}});
 }
 
+json web_ports_json() {
+  json ports = json::array();
+  for (const auto& p : web_ports()) ports.push_back({{"firmware", p.firmware}, {"host", p.host}});
+  return ports;
+}
+
 void op_status(Connection& c, const json&, const json& id) {
   reply_ok(c, id,
            {{"project", project_name()},
@@ -180,6 +186,7 @@ void op_status(Connection& c, const json&, const json& id) {
             {"fps", panel::fps()},
             {"wifi", wifi_state()},
             {"serial_port", port::path()},
+            {"web_ports", web_ports_json()},
             {"crashed", crash::happened()}});
 }
 

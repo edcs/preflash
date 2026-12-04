@@ -13,3 +13,5 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_THING_LIST="a;b[1];c]"
 # a comment with [ an unbalanced bracket; and a semicolon
 CONFIG_THING_AFTER=9
+CONFIG_HTTPD_PURGE_BUF_LEN=64
+# CONFIG_LWIP_IPV6 is not set

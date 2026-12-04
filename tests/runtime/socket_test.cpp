@@ -2,6 +2,8 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -20,12 +22,21 @@
 #include <vector>
 
 #include "bsp/audio.h"
+
+// Firmware's socket calls, named directly: lwip/sockets.h would rename this file's own.
+extern "C" {
+int preflash_lwip_socket(int domain, int type, int protocol);
+int preflash_lwip_bind(int fd, const struct sockaddr* address, socklen_t length);
+int preflash_lwip_listen(int fd, int backlog);
+int preflash_lwip_close(int fd);
+}
 #include "fake_clock.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "host/window.h"
 #include "preflash/audio.h"
+#include "preflash/net.h"
 #include "preflash/platform.h"
 #include "preflash/board.h"
 #include "preflash/buttons.h"
@@ -358,6 +369,29 @@ TEST_F(SocketServe, StatusDescribesTheRunningApp) {
   EXPECT_TRUE(reply["frames"].is_number_integer());
   EXPECT_TRUE(reply["fps"].is_number_integer());
   EXPECT_EQ(reply["wifi"], "off");
+}
+
+TEST_F(SocketServe, StatusListsTheFirmwaresWebPorts) {
+  Client client(path());
+  EXPECT_EQ(client.call({{"op", "status"}})["web_ports"], json::array());
+  preflash::net_set_address_for_test(true);
+  const int fd = preflash_lwip_socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  ASSERT_EQ(preflash_lwip_bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+  socklen_t length = sizeof a;
+  ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &length);
+  const int port = ntohs(a.sin_port);
+  preflash_lwip_close(fd);  // a port that was free a moment ago
+
+  const int listener = preflash_lwip_socket(AF_INET, SOCK_STREAM, 0);
+  a.sin_port = htons(static_cast<uint16_t>(port));
+  ASSERT_EQ(preflash_lwip_bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+  ASSERT_EQ(preflash_lwip_listen(listener, 1), 0);
+  EXPECT_EQ(client.call({{"op", "status"}})["web_ports"],
+            json::array({{{"firmware", port}, {"host", port}}}));
+  preflash_lwip_close(listener);
+  preflash::net_set_address_for_test(false);
 }
 
 TEST_F(SocketServe, AnUnknownOpNamesTheOp) {

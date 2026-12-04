@@ -48,13 +48,19 @@ macro(preflash_load_sdkconfig config_dir)
   string(REPLACE "\r" "" preflash_text "${preflash_text}")
   string(REPLACE "\n" ";" preflash_options "${preflash_text}")
   set(preflash_header "#pragma once\n")
+  set(preflash_mentioned "")
   foreach(preflash_option IN LISTS preflash_options)
+    if(preflash_option MATCHES "^# (CONFIG_[A-Za-z0-9_]+) is not set")
+      list(APPEND preflash_mentioned "${CMAKE_MATCH_1}")
+      continue()
+    endif()
     if(NOT preflash_option MATCHES "^CONFIG_[A-Za-z0-9_]+=")
       continue()
     endif()
     string(REGEX MATCH "^(CONFIG_[A-Za-z0-9_]+)=(.*)$" _ "${preflash_option}")
     set(preflash_key "${CMAKE_MATCH_1}")
     set(preflash_value "${CMAKE_MATCH_2}")
+    list(APPEND preflash_mentioned "${preflash_key}")
     string(REPLACE "${preflash_semicolon}" ";" preflash_value "${preflash_value}")
     string(REPLACE "${preflash_open}" "[" preflash_value "${preflash_value}")
     string(REPLACE "${preflash_close}" "]" preflash_value "${preflash_value}")
@@ -67,6 +73,27 @@ macro(preflash_load_sdkconfig config_dir)
       string(APPEND preflash_header "#define ${preflash_key} ${preflash_value}\n")
     endif()
     string(REGEX REPLACE "^\"(.*)\"$" "\\1" ${preflash_key} "${preflash_value}")
+  endforeach()
+  # ESP-IDF's own defaults, from the Kconfig files of the components Preflash carries, for an
+  # sdkconfig that doesn't mention them. menuconfig writes every option, so a project's
+  # sdkconfig usually has them all.
+  foreach(preflash_default IN ITEMS
+      HTTPD_MAX_REQ_HDR_LEN=512 HTTPD_MAX_URI_LEN=512 HTTPD_ERR_RESP_NO_DELAY=y
+      HTTPD_PURGE_BUF_LEN=32 HTTPD_LOG_PURGE_DATA=n HTTPD_WS_SUPPORT=n
+      HTTPD_QUEUE_WORK_BLOCKING=n HTTPD_SERVER_EVENT_POST_TIMEOUT=2000
+      LWIP_IPV4=y LWIP_IPV6=y LWIP_NETIF_LOOPBACK=y LWIP_MAX_SOCKETS=10)
+    string(REGEX MATCH "^([A-Z0-9_]+)=(.*)$" _ "${preflash_default}")
+    set(preflash_key "CONFIG_${CMAKE_MATCH_1}")
+    set(preflash_value "${CMAKE_MATCH_2}")
+    if(preflash_key IN_LIST preflash_mentioned OR preflash_value STREQUAL "n")
+      continue()
+    endif()
+    if(preflash_value STREQUAL "y")
+      string(APPEND preflash_header "#define ${preflash_key} 1\n")
+    else()
+      string(APPEND preflash_header "#define ${preflash_key} ${preflash_value}\n")
+    endif()
+    set(${preflash_key} "${preflash_value}")
   endforeach()
   preflash_write_if_changed("${config_dir}/sdkconfig.h" "${preflash_header}")
 endmacro()
@@ -441,6 +468,22 @@ function(preflash_add_json)
   set_property(GLOBAL APPEND PROPERTY PREFLASH_PLAIN_ARCHIVE_LIBS "${COMPONENT_LIB}")
 endfunction()
 
+# A component of ESP-IDF's own that Preflash carries unmodified, in runtime/idf/components, and
+# adds to every build as ESP-IDF does. Its sources get Preflash's lwIP sockets whatever they
+# include, and a plain archive, so a project that never calls it doesn't link it.
+function(preflash_add_carried_component name)
+  set(COMPONENT_NAME "${name}")
+  set(COMPONENT_DIR "${PREFLASH_RUNTIME_DIR}/idf/components/${name}")
+  # Its CMakeLists.txt picks the device's port by this, not ESP-IDF's Linux one.
+  set(IDF_TARGET esp32s3)
+  set_property(GLOBAL APPEND PROPERTY PREFLASH_COMPONENT_NAMES "${name}")
+  set_property(GLOBAL PROPERTY "PREFLASH_COMPONENT_${name}_DIR" "${COMPONENT_DIR}")
+  add_subdirectory("${COMPONENT_DIR}" "${CMAKE_BINARY_DIR}/components/${name}")
+  # ESP-IDF's code, so its warnings aren't the project's to see.
+  target_compile_options(__idf_${name} PRIVATE "SHELL:-include lwip/sockets.h" -w)
+  set_property(GLOBAL APPEND PROPERTY PREFLASH_PLAIN_ARCHIVE_LIBS "__idf_${name}")
+endfunction()
+
 function(preflash_add_components config_dir)
   preflash_find_project_components(component_dirs)
   foreach(dir IN LISTS component_dirs)
@@ -449,8 +492,10 @@ function(preflash_add_components config_dir)
     set_property(GLOBAL PROPERTY "PREFLASH_COMPONENT_${name}_DIR" "${dir}")
   endforeach()
   set(has_json FALSE)
+  set(names "")
   foreach(dir IN LISTS component_dirs)
     get_filename_component(COMPONENT_NAME "${dir}" NAME)
+    list(APPEND names "${COMPONENT_NAME}")
     if(COMPONENT_NAME STREQUAL "json")
       set(has_json TRUE)
     endif()
@@ -464,6 +509,14 @@ function(preflash_add_components config_dir)
   if(NOT has_json)
     preflash_add_json()
   endif()
+  # A project's own component of the same name stands in for ESP-IDF's, as in ESP-IDF. The
+  # server comes first: plain archives link in this order, and it needs the parser after it.
+  # Linking one to the other instead would name the parser twice, which Apple's linker warns of.
+  foreach(name IN ITEMS esp_http_server http_parser)
+    if(NOT name IN_LIST names)
+      preflash_add_carried_component(${name})
+    endif()
+  endforeach()
 endfunction()
 
 # The version esp_app_get_description reports, found as ESP-IDF finds it: PROJECT_VER, or else

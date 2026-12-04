@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <functional>
+#include <vector>
 
 namespace preflash {
 
@@ -38,6 +39,16 @@ bool is_local_address(const sockaddr* address);
 // only local ones while offline.
 enum class Route { Open, NoLink, Offline };
 Route route_to(const sockaddr* address);
+
+// A TCP port firmware listens on, and the computer's port that serves it. They differ when
+// the computer refused the firmware's own (see the lwIP bind).
+struct WebPort {
+  int firmware;
+  int host;
+};
+
+// The ports firmware listens on, in the order it bound them. A bind to port 0 isn't one.
+std::vector<WebPort> web_ports();
 
 // One listener each, called after a change and outside the radio's and the interface's
 // locks, so they may read the network's state. Calls come in the order the changes

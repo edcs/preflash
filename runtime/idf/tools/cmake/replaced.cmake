@@ -6,4 +6,5 @@ set(PREFLASH_REPLACED_COMPONENTS
     "espressif__esp_lcd_*"
     "espressif__esp_codec_dev"
     "espressif__esp_io_expander*"
-    "espressif__cmake_utilities")
+    "espressif__cmake_utilities"
+    "espressif__mdns")

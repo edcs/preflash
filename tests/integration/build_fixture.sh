@@ -96,6 +96,11 @@ expect_output "added later=notes length=6"
 expect_output "thing's folder=thing"
 expect_output "ESP_PLATFORM is defined"
 expect_output "PREFLASH is defined"
+expect_output "CONFIG_HTTPD_MAX_URI_LEN=512"
+expect_output "CONFIG_HTTPD_PURGE_BUF_LEN=64"
+expect_output "CONFIG_LWIP_IPV6 is off"
+expect_output "httpd_start=ESP_OK"
+expect_output "httpd_stop=ESP_OK"
 expect_no_output "asserts are off"
 
 # A project that asked for no OS in LVGL gets none.
