@@ -17,15 +17,27 @@
 #undef shutdown
 #undef getaddrinfo
 #undef freeaddrinfo
+#undef bind
+#undef listen
+#undef accept
+#undef select
+#undef getsockname
+#undef sendto
 
+#include <poll.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "preflash/net.h"
 #include "preflash/platform.h"
@@ -42,11 +54,22 @@ struct Tracked {
   sockaddr_storage peer{};
   bool connected = false;
   bool cut = false;
+  // A connection this side accepted, which only the Wi-Fi can cut: its clients are on the
+  // board's own network, or reach it from outside through that.
+  bool accepted = false;
+  // Set by a bind to a port: the one firmware asked for, and the computer's behind it,
+  // which differ when the computer refused the first.
+  int firmware_port = 0;
+  int host_port = 0;
+  int type = 0;  // SOCK_STREAM or SOCK_DGRAM, from the bind
+  bool listening = false;
+  uint64_t bound_order = 0;
 };
 
 struct Table {
   std::mutex mutex;
   std::unordered_map<int, Tracked> sockets;
+  uint64_t binds = 0;
 };
 
 // Never destroyed, as firmware threads may still use sockets while the process exits.
@@ -107,7 +130,8 @@ void on_link(bool up) {
 void on_online(bool online) {
   if (!online) {
     cut_where([](const Tracked& s) {
-      return !preflash::is_local_address(reinterpret_cast<const sockaddr*>(&s.peer));
+      return !s.accepted &&
+             !preflash::is_local_address(reinterpret_cast<const sockaddr*>(&s.peer));
     });
   }
 }
@@ -134,9 +158,90 @@ int aborted() {
   return -1;
 }
 
+// A substitute is the firmware's port plus this, or the next free one of the hundred after.
+constexpr int kSubstituteOffset = 8000;
+constexpr int kSubstitutes = 100;
+
+bool is_ip(const sockaddr* address, socklen_t length) {
+  if (!address) return false;
+  if (address->sa_family == AF_INET) return length >= sizeof(sockaddr_in);
+  if (address->sa_family == AF_INET6) return length >= sizeof(sockaddr_in6);
+  return false;
+}
+
+int port_of(const sockaddr* address) {
+  if (address->sa_family == AF_INET) {
+    return ntohs(reinterpret_cast<const sockaddr_in*>(address)->sin_port);
+  }
+  return ntohs(reinterpret_cast<const sockaddr_in6*>(address)->sin6_port);
+}
+
+void set_port(sockaddr* address, int port) {
+  const auto value = htons(static_cast<uint16_t>(port));
+  if (address->sa_family == AF_INET) {
+    reinterpret_cast<sockaddr_in*>(address)->sin_port = value;
+  } else {
+    reinterpret_cast<sockaddr_in6*>(address)->sin6_port = value;
+  }
+}
+
+bool is_loopback(const sockaddr* address) {
+  if (address->sa_family == AF_INET) {
+    return (ntohl(reinterpret_cast<const sockaddr_in*>(address)->sin_addr.s_addr) >> 24) == 127;
+  }
+  const auto& v6 = reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr;
+  if (IN6_IS_ADDR_LOOPBACK(&v6)) return true;
+  return IN6_IS_ADDR_V4MAPPED(&v6) && v6.s6_addr[12] == 127;
+}
+
+// Turns a connection away as a board without Wi-Fi would: the client sees a reset.
+void turn_away(int fd, const sockaddr_storage& peer) {
+  const linger now{1, 0};
+  setsockopt(fd, SOL_SOCKET, SO_LINGER, &now, sizeof now);
+  close(fd);
+  trace_socket("drop", peer_text(peer) + " no Wi-Fi (injected)", true);
+}
+
+bool tracked_listener(int fd) {
+  Table& t = table();
+  std::lock_guard<std::mutex> lock(t.mutex);
+  auto it = t.sockets.find(fd);
+  return it != t.sockets.end() && it->second.listening && it->second.type == SOCK_STREAM;
+}
+
+// Turns away every connection waiting on the listener, without blocking on it.
+void turn_away_waiting(int fd) {
+  pollfd p{fd, POLLIN, 0};
+  while (poll(&p, 1, 0) > 0 && (p.revents & POLLIN)) {
+    sockaddr_storage peer{};
+    socklen_t length = sizeof peer;
+    const int conn = accept(fd, reinterpret_cast<sockaddr*>(&peer), &length);
+    if (conn < 0) return;
+    turn_away(conn, peer);
+  }
+}
+
 }  // namespace
 
 namespace preflash {
+
+std::vector<WebPort> web_ports() {
+  Table& t = table();
+  std::vector<std::pair<uint64_t, WebPort>> found;
+  {
+    std::lock_guard<std::mutex> lock(t.mutex);
+    for (const auto& [fd, s] : t.sockets) {
+      if (s.listening && s.type == SOCK_STREAM && s.firmware_port != 0) {
+        found.push_back({s.bound_order, WebPort{s.firmware_port, s.host_port}});
+      }
+    }
+  }
+  std::sort(found.begin(), found.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<WebPort> ports;
+  for (const auto& entry : found) ports.push_back(entry.second);
+  return ports;
+}
 
 void sockets_set_peer_for_test(int fd, const char* address) {
   Table& t = table();
@@ -297,6 +402,185 @@ int preflash_lwip_getaddrinfo(const char* node, const char* service, const struc
 
 void preflash_lwip_freeaddrinfo(struct addrinfo* list) {
   if (list) freeaddrinfo(list);
+}
+
+int preflash_lwip_bind(int fd, const struct sockaddr* address, socklen_t length) {
+  if (!is_ip(address, length) || port_of(address) == 0) return bind(fd, address, length);
+  Table& t = table();
+  {
+    std::lock_guard<std::mutex> lock(t.mutex);
+    if (t.sockets.find(fd) == t.sockets.end()) return bind(fd, address, length);
+  }
+  int type = 0;
+  socklen_t type_length = sizeof type;
+  getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_length);
+  const int wanted = port_of(address);
+  int bound = wanted;
+  int result = bind(fd, address, length);
+  const int refusal = errno;
+  if (result != 0 && (refusal == EACCES || refusal == EADDRINUSE)) {
+    // On a board the port is the firmware's own; here another program, another run or the
+    // computer's rules may have it. A port near it keeps the number recognisable.
+    sockaddr_storage moved{};
+    std::memcpy(&moved, address, std::min<size_t>(length, sizeof moved));
+    for (int port = wanted + kSubstituteOffset;
+         port < wanted + kSubstituteOffset + kSubstitutes && port <= 65535; ++port) {
+      set_port(reinterpret_cast<sockaddr*>(&moved), port);
+      result = bind(fd, reinterpret_cast<const sockaddr*>(&moved), length);
+      if (result == 0) {
+        bound = port;
+        break;
+      }
+      if (errno != EADDRINUSE && errno != EACCES) break;
+    }
+    if (result != 0) {
+      errno = refusal;
+      return -1;
+    }
+    if (type == SOCK_STREAM) {
+      std::printf("preflash: the web server's port %d is on localhost:%d (%s)\n", wanted, bound,
+                  refusal == EACCES
+                      ? ("port " + std::to_string(wanted) +
+                         " needs permission: preflash allow-low-ports").c_str()
+                      : ("port " + std::to_string(wanted) + " is in use").c_str());
+      std::fflush(stdout);
+    }
+  }
+  if (result != 0) return result;
+  trace_socket("bind", bound == wanted ? std::to_string(wanted)
+                                       : std::to_string(wanted) + " → " + std::to_string(bound));
+  std::lock_guard<std::mutex> lock(t.mutex);
+  auto it = t.sockets.find(fd);
+  if (it != t.sockets.end()) {
+    it->second.firmware_port = wanted;
+    it->second.host_port = bound;
+    it->second.type = type;
+    it->second.bound_order = ++t.binds;
+  }
+  return 0;
+}
+
+int preflash_lwip_listen(int fd, int backlog) {
+  const int result = listen(fd, backlog);
+  if (result != 0) return result;
+  Table& t = table();
+  std::lock_guard<std::mutex> lock(t.mutex);
+  auto it = t.sockets.find(fd);
+  if (it != t.sockets.end()) it->second.listening = true;
+  return result;
+}
+
+int preflash_lwip_accept(int fd, struct sockaddr* address, socklen_t* length) {
+  if (!tracked_listener(fd)) return accept(fd, address, length);
+  for (;;) {
+    sockaddr_storage peer{};
+    socklen_t peer_length = sizeof peer;
+    const int conn = accept(fd, reinterpret_cast<sockaddr*>(&peer), &peer_length);
+    if (conn < 0) return conn;
+    // Without Wi-Fi nobody could have reached the board, so firmware never hears of it,
+    // and a blocking accept goes on waiting as the board's would.
+    if (!preflash::net_has_address()) {
+      turn_away(conn, peer);
+      continue;
+    }
+    preflash::platform::ignore_hang_ups(conn);
+    struct stat made{};
+    if (fstat(conn, &made) == 0) {
+      Tracked tracked;
+      tracked.device = made.st_dev;
+      tracked.inode = made.st_ino;
+      tracked.has_peer = true;
+      tracked.peer = peer;
+      tracked.connected = true;
+      tracked.accepted = true;
+      Table& t = table();
+      std::lock_guard<std::mutex> lock(t.mutex);
+      auto it = t.sockets.insert_or_assign(conn, tracked).first;
+      // The Wi-Fi may have gone while this was let in, after the cut looked for connections.
+      if (!preflash::net_has_address()) cut_locked(it, t);
+    }
+    trace_socket("accept", peer_text(peer));
+    if (address && length) {
+      std::memcpy(address, &peer, std::min<size_t>(*length, peer_length));
+      *length = peer_length;
+    }
+    return conn;
+  }
+}
+
+int preflash_lwip_select(int count, fd_set* read_set, fd_set* write_set, fd_set* error_set,
+                         struct timeval* timeout) {
+  using Clock = std::chrono::steady_clock;
+  const fd_set read_was = read_set ? *read_set : fd_set{};
+  const fd_set write_was = write_set ? *write_set : fd_set{};
+  const fd_set error_was = error_set ? *error_set : fd_set{};
+  const auto deadline =
+      timeout ? Clock::now() + std::chrono::seconds(timeout->tv_sec) +
+                    std::chrono::microseconds(timeout->tv_usec)
+              : Clock::time_point::max();
+  for (;;) {
+    timeval left{};
+    if (timeout) {
+      const auto remaining = std::max(Clock::duration::zero(), deadline - Clock::now());
+      const auto us = std::chrono::duration_cast<std::chrono::microseconds>(remaining).count();
+      left.tv_sec = static_cast<time_t>(us / 1000000);
+      left.tv_usec = static_cast<suseconds_t>(us % 1000000);
+    }
+    int ready = select(count, read_set, write_set, error_set, timeout ? &left : nullptr);
+    if (ready <= 0 || !read_set || preflash::net_has_address()) return ready;
+    // A connection arriving without Wi-Fi is turned away here, so it never wakes firmware.
+    for (int fd = 0; fd < count; ++fd) {
+      if (FD_ISSET(fd, read_set) && tracked_listener(fd)) {
+        turn_away_waiting(fd);
+        FD_CLR(fd, read_set);
+        --ready;
+      }
+    }
+    if (ready > 0) return ready;
+    if (timeout && Clock::now() >= deadline) return 0;
+    *read_set = read_was;
+    if (write_set) *write_set = write_was;
+    if (error_set) *error_set = error_was;
+  }
+}
+
+int preflash_lwip_getsockname(int fd, struct sockaddr* address, socklen_t* length) {
+  const int result = getsockname(fd, address, length);
+  if (result != 0 || !address || !length || !is_ip(address, *length)) return result;
+  // Firmware sees the port it asked for, as on the board.
+  Table& t = table();
+  std::lock_guard<std::mutex> lock(t.mutex);
+  auto it = t.sockets.find(fd);
+  if (it != t.sockets.end() && it->second.firmware_port != 0) {
+    set_port(address, it->second.firmware_port);
+  }
+  return result;
+}
+
+ssize_t preflash_lwip_sendto(int fd, const void* data, size_t size, int flags,
+                             const struct sockaddr* address, socklen_t length) {
+  if (!is_ip(address, length) || !is_loopback(address)) {
+    return sendto(fd, data, size, flags, address, length);
+  }
+  // A datagram to a port of this run's own that was moved goes where it was moved to, as a
+  // server's stop message reaches its own control socket.
+  const int port = port_of(address);
+  int moved_to = 0;
+  {
+    Table& t = table();
+    std::lock_guard<std::mutex> lock(t.mutex);
+    for (const auto& [other, s] : t.sockets) {
+      if (s.type == SOCK_DGRAM && s.firmware_port == port && s.host_port != port) {
+        moved_to = s.host_port;
+        break;
+      }
+    }
+  }
+  if (moved_to == 0) return sendto(fd, data, size, flags, address, length);
+  sockaddr_storage to{};
+  std::memcpy(&to, address, std::min<size_t>(length, sizeof to));
+  set_port(reinterpret_cast<sockaddr*>(&to), moved_to);
+  return sendto(fd, data, size, flags, reinterpret_cast<const sockaddr*>(&to), length);
 }
 
 }  // extern "C"
