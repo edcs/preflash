@@ -7,6 +7,7 @@
 
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "preflash/storage.h"
 
 namespace fs = std::filesystem;
 
@@ -259,4 +260,100 @@ TEST_F(Nvs, StringLimitsMatchADevice) {
   const std::string too_long(4000, 'x');
   EXPECT_EQ(nvs_set_str(h, "key", too_long.c_str()), ESP_ERR_NVS_VALUE_TOO_LONG);
   nvs_close(h);
+}
+
+TEST_F(Nvs, IntegersRoundTripAtEveryWidth) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ints", NVS_READWRITE, &h), ESP_OK);
+  ASSERT_EQ(nvs_set_i8(h, "i8", -5), ESP_OK);
+  ASSERT_EQ(nvs_set_u8(h, "u8", 250), ESP_OK);
+  ASSERT_EQ(nvs_set_i16(h, "i16", -30000), ESP_OK);
+  ASSERT_EQ(nvs_set_u16(h, "u16", 60000), ESP_OK);
+  ASSERT_EQ(nvs_set_i32(h, "i32", -2000000000), ESP_OK);
+  ASSERT_EQ(nvs_set_u32(h, "u32", 4000000000u), ESP_OK);
+  ASSERT_EQ(nvs_set_i64(h, "i64", INT64_MIN), ESP_OK);
+  ASSERT_EQ(nvs_set_u64(h, "u64", UINT64_MAX), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  nvs_close(h);
+
+  ASSERT_EQ(nvs_open("ints", NVS_READONLY, &h), ESP_OK);
+  int8_t i8 = 0;
+  uint8_t u8 = 0;
+  int16_t i16 = 0;
+  uint16_t u16 = 0;
+  int32_t i32 = 0;
+  uint32_t u32 = 0;
+  int64_t i64 = 0;
+  uint64_t u64 = 0;
+  EXPECT_EQ(nvs_get_i8(h, "i8", &i8), ESP_OK);
+  EXPECT_EQ(nvs_get_u8(h, "u8", &u8), ESP_OK);
+  EXPECT_EQ(nvs_get_i16(h, "i16", &i16), ESP_OK);
+  EXPECT_EQ(nvs_get_u16(h, "u16", &u16), ESP_OK);
+  EXPECT_EQ(nvs_get_i32(h, "i32", &i32), ESP_OK);
+  EXPECT_EQ(nvs_get_u32(h, "u32", &u32), ESP_OK);
+  EXPECT_EQ(nvs_get_i64(h, "i64", &i64), ESP_OK);
+  EXPECT_EQ(nvs_get_u64(h, "u64", &u64), ESP_OK);
+  nvs_close(h);
+  EXPECT_EQ(i8, -5);
+  EXPECT_EQ(u8, 250);
+  EXPECT_EQ(i16, -30000);
+  EXPECT_EQ(u16, 60000);
+  EXPECT_EQ(i32, -2000000000);
+  EXPECT_EQ(u32, 4000000000u);
+  EXPECT_EQ(i64, INT64_MIN);
+  EXPECT_EQ(u64, UINT64_MAX);
+}
+
+TEST_F(Nvs, AMissingIntegerIsNotFoundAndLeavesTheDefault) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ints", NVS_READWRITE, &h), ESP_OK);
+  int32_t value = 42;
+  EXPECT_EQ(nvs_get_i32(h, "brightness", &value), ESP_ERR_NVS_NOT_FOUND);
+  EXPECT_EQ(value, 42);
+  EXPECT_EQ(nvs_get_i32(h, "brightness", nullptr), ESP_ERR_INVALID_ARG);
+  nvs_close(h);
+}
+
+TEST_F(Nvs, AnIntegerIsReadBeforeItsCommit) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ints", NVS_READWRITE, &h), ESP_OK);
+  ASSERT_EQ(nvs_set_i32(h, "n", 7), ESP_OK);
+  int32_t value = 0;
+  EXPECT_EQ(nvs_get_i32(h, "n", &value), ESP_OK);
+  EXPECT_EQ(value, 7);
+  nvs_close(h);
+}
+
+TEST_F(Nvs, EachIntegerTypeIsItsOwnValue) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ints", NVS_READWRITE, &h), ESP_OK);
+  ASSERT_EQ(nvs_set_u8(h, "n", 1), ESP_OK);
+  int32_t i32 = 0;
+  EXPECT_EQ(nvs_get_i32(h, "n", &i32), ESP_ERR_NVS_NOT_FOUND);
+  nvs_close(h);
+}
+
+TEST_F(Nvs, EraseRemovesAnInteger) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ints", NVS_READWRITE, &h), ESP_OK);
+  ASSERT_EQ(nvs_set_i32(h, "n", 7), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  ASSERT_EQ(nvs_erase_key(h, "n"), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  int32_t value = 0;
+  EXPECT_EQ(nvs_get_i32(h, "n", &value), ESP_ERR_NVS_NOT_FOUND);
+  nvs_close(h);
+}
+
+TEST_F(Nvs, ContentsListIntegers) {
+  nvs_handle_t h;
+  ASSERT_EQ(nvs_open("ints", NVS_READWRITE, &h), ESP_OK);
+  ASSERT_EQ(nvs_set_u16(h, "n", 9), ESP_OK);
+  ASSERT_EQ(nvs_commit(h), ESP_OK);
+  nvs_close(h);
+  const auto contents = preflash::nvs_contents();
+  ASSERT_EQ(contents.size(), 1u);
+  ASSERT_EQ(contents[0].keys.size(), 1u);
+  EXPECT_EQ(contents[0].keys[0].key, "n");
+  EXPECT_EQ(contents[0].keys[0].size, 2u);
 }

@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <type_traits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,10 +29,35 @@ constexpr size_t kMaxNameLength = 15;
 using Blob = std::vector<uint8_t>;
 
 // A device looks a value up by its key and its type, so a string and a blob under one key
-// are two values. Each type keeps its own file.
-enum class Kind { Blob, Str };
+// are two values, and so are a u8 and an i32. Each type keeps its own file; an integer's
+// holds its bytes, least significant first, as the device keeps them.
+enum class Kind { Blob, Str, U8, I8, U16, I16, U32, I32, U64, I64 };
 
-const char* extension(Kind kind) { return kind == Kind::Blob ? ".bin" : ".str"; }
+constexpr Kind kKinds[] = {Kind::Blob, Kind::Str, Kind::U8,  Kind::I8,  Kind::U16,
+                           Kind::I16,  Kind::U32, Kind::I32, Kind::U64, Kind::I64};
+
+const char* extension(Kind kind) {
+  switch (kind) {
+    case Kind::Blob: return ".bin";
+    case Kind::Str: return ".str";
+    case Kind::U8: return ".u8";
+    case Kind::I8: return ".i8";
+    case Kind::U16: return ".u16";
+    case Kind::I16: return ".i16";
+    case Kind::U32: return ".u32";
+    case Kind::I32: return ".i32";
+    case Kind::U64: return ".u64";
+    case Kind::I64: return ".i64";
+  }
+  return ".bin";
+}
+
+bool is_value_file(const fs::path& ext) {
+  for (Kind kind : kKinds) {
+    if (ext == extension(kind)) return true;
+  }
+  return false;
+}
 
 // A string's stored length counts its terminating null, as on a device.
 constexpr size_t kMaxStrLength = 4000;
@@ -158,7 +184,7 @@ std::vector<NvsNamespace> nvs_contents() {
     NvsNamespace space{device_name(folder.path().filename().string()), {}};
     for (const auto& file : fs::directory_iterator(folder.path(), ec)) {
       const fs::path ext = file.path().extension();
-      if (ext != ".bin" && ext != ".str") continue;
+      if (!is_value_file(ext)) continue;
       const uintmax_t size = file.file_size(ec);
       if (!ec) space.keys.push_back({device_name(file.path().stem().string()), size});
     }
@@ -296,6 +322,60 @@ esp_err_t nvs_get_str(nvs_handle_t handle, const char* key, char* out_value, siz
   return get_value(handle, Kind::Str, key, out_value, length);
 }
 
+}  // extern "C"
+
+namespace {
+
+template <typename T>
+esp_err_t set_integer(nvs_handle_t handle, Kind kind, const char* key, T value) {
+  uint8_t bytes[sizeof(T)];
+  using Bits = std::make_unsigned_t<T>;
+  const Bits bits = static_cast<Bits>(value);
+  for (size_t i = 0; i < sizeof(T); ++i) bytes[i] = static_cast<uint8_t>(bits >> (8 * i));
+  return set_value(handle, kind, key, bytes, sizeof(T));
+}
+
+// A value of the wrong size was written by something other than this file; it reads as a
+// failure rather than as a wrong number.
+template <typename T>
+esp_err_t get_integer(nvs_handle_t handle, Kind kind, const char* key, T* out_value) {
+  if (!out_value) return ESP_ERR_INVALID_ARG;
+  uint8_t bytes[sizeof(T) + 1];
+  size_t length = sizeof bytes;
+  if (esp_err_t err = get_value(handle, kind, key, bytes, &length)) {
+    return err == ESP_ERR_NVS_INVALID_LENGTH ? ESP_FAIL : err;
+  }
+  if (length != sizeof(T)) return ESP_FAIL;
+  using Bits = std::make_unsigned_t<T>;
+  Bits bits = 0;
+  for (size_t i = 0; i < sizeof(T); ++i) bits |= static_cast<Bits>(bytes[i]) << (8 * i);
+  *out_value = static_cast<T>(bits);
+  return ESP_OK;
+}
+
+}  // namespace
+
+extern "C" {
+
+#define PREFLASH_NVS_INTEGER(suffix, type, kind)                                         \
+  esp_err_t nvs_set_##suffix(nvs_handle_t handle, const char* key, type value) {         \
+    return set_integer<type>(handle, kind, key, value);                                  \
+  }                                                                                      \
+  esp_err_t nvs_get_##suffix(nvs_handle_t handle, const char* key, type* out_value) {    \
+    return get_integer<type>(handle, kind, key, out_value);                              \
+  }
+
+PREFLASH_NVS_INTEGER(u8, uint8_t, Kind::U8)
+PREFLASH_NVS_INTEGER(i8, int8_t, Kind::I8)
+PREFLASH_NVS_INTEGER(u16, uint16_t, Kind::U16)
+PREFLASH_NVS_INTEGER(i16, int16_t, Kind::I16)
+PREFLASH_NVS_INTEGER(u32, uint32_t, Kind::U32)
+PREFLASH_NVS_INTEGER(i32, int32_t, Kind::I32)
+PREFLASH_NVS_INTEGER(u64, uint64_t, Kind::U64)
+PREFLASH_NVS_INTEGER(i64, int64_t, Kind::I64)
+
+#undef PREFLASH_NVS_INTEGER
+
 // A device erases the key whatever its type.
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char* key) {
   if (esp_err_t err = check_key(key)) return err;
@@ -304,7 +384,7 @@ esp_err_t nvs_erase_key(nvs_handle_t handle, const char* key) {
   if (!h) return ESP_ERR_NVS_INVALID_HANDLE;
   if (h->read_only) return ESP_ERR_NVS_READ_ONLY;
   bool exists = false;
-  for (Kind kind : {Kind::Blob, Kind::Str}) {
+  for (Kind kind : kKinds) {
     bool here = false;
     if (auto it = h->pending.find({kind, key}); it != h->pending.end()) {
       here = it->second.has_value();
