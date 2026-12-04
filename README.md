@@ -55,8 +55,8 @@ Every capture here comes from [`examples/demo`](examples/demo), an ordinary ESP-
 | --- | --- |
 | Display | LVGL 9 through the board's BSP, or `esp_lcd` directly for a project with no BSP, rotation, backlight dimming on the window |
 | Input | Mouse as touch, scripted taps |
-| Firmware | FreeRTOS tasks, queues and notifications on host threads, `esp_timer`, the task watchdog, restart |
-| Storage | NVS, saved per checkout. Flash partitions registered at run time are kept in the board's state folder |
+| Firmware | FreeRTOS tasks, queues, semaphores and notifications on host threads, made dynamically or with the `*Static` creators, `esp_timer`, the task watchdog, restart |
+| Storage | NVS blobs, strings and integers, saved per checkout. Flash partitions registered at run time are kept in the board's state folder |
 | Network | Simulated Wi-Fi, SNTP, real HTTP and HTTPS through `esp_http_client`, lwIP sockets on the computer's network, and [web servers](#serve-web-pages) through ESP-IDF's own `esp_http_server`. They work once the station holds an address, as on a board, and are cut when Wi-Fi drops |
 | Audio | The speaker path through `esp_codec_dev`, played on your computer |
 | Chips | PCF85063 RTC, QMI8658 motion sensor, AXP2101 power chip, TCA9554 expander and AXS15231B touch at register level. ES8311, ES7210 and GT911 answer on the bus without a behaviour model |
