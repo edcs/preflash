@@ -296,8 +296,9 @@ wait_for_output "imu: no motion sensor"
 "$scratch/preflash" hardware motion healthy --project "$copy" > /dev/null
 quit_app
 
-# The stock board has no enable pin, so the same low line blanks nothing.
-start_run_at "$noon"
+# The stock board has no enable pin, so the same low line blanks nothing. It's named here
+# because the project's .preflashrc picks its modded board.
+start_run_at "$noon" --board ESP32-S3-Touch-LCD-4B
 wait_for_brightness "brightness: 0 (pwm 100)"
 wait_for_chips
 wait_for_brightness "brightness: 100 (pwm 100)"
